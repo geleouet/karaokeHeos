@@ -1,0 +1,822 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Karaoké — TV</title>
+<style>
+  :root { --bg: #14101f; --text: #f3eefc; --muted: #a99fc2; --accent: #ff4f8b; --accent2: #ffb347; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: var(--text);
+    font-family: system-ui, "Segoe UI", Roboto, sans-serif; cursor: none; }
+  .screen { position: fixed; inset: 0; display: none; }
+  .screen.on { display: flex; }
+
+  /* Accueil : QR code + file */
+  #idle { background: radial-gradient(ellipse at 30% 20%, #3b1d4f 0%, var(--bg) 60%); padding: 6vh 6vw; gap: 6vw; align-items: center; }
+  #idle .left { flex: 1.1; }
+  #idle h1 { font-size: 9vh; margin: 0 0 2vh; line-height: 1; }
+  #idle h1 span { color: var(--accent); }
+  #idle .how { font-size: 3.4vh; color: var(--muted); margin: 0 0 4vh; }
+  #idle .url { font-size: 4.2vh; font-weight: 700; }
+  #idle .url b { color: var(--accent2); letter-spacing: .3vh; }
+  #idle .qr { display: inline-block; background: #fff; padding: 2vh; border-radius: 3vh; }
+  #idle .qr img { display: block; width: 46vh; height: 46vh; }
+  #idle .right { flex: 1; align-self: stretch; display: flex; flex-direction: column; justify-content: center; }
+  #idle h2, .waiting h2 { font-size: 2.6vh; text-transform: uppercase; letter-spacing: .4vh; color: var(--muted); margin: 0 0 2vh; }
+  ol.queue { list-style: none; margin: 0; padding: 0; counter-reset: q; }
+  ol.queue li { counter-increment: q; display: flex; gap: 2vh; align-items: baseline; font-size: 3.4vh; padding: 1.2vh 0;
+    border-bottom: 1px solid #ffffff14; }
+  ol.queue li::before { content: counter(q); color: var(--accent2); font-weight: 800; width: 4vh; flex: none; }
+  ol.queue .who { color: var(--accent); font-weight: 700; flex: none; }
+  ol.queue .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #e5dcf7; }
+  ol.queue .st { font-size: 2.2vh; color: var(--muted); flex: none; margin-left: auto; }
+  .empty { font-size: 3.4vh; color: var(--muted); }
+
+  /* Lecture */
+  #play { background: #000; }
+  #play video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+  /* Lecture directe : le lecteur YouTube intégré prend la place de la vidéo locale */
+  #ytWrap { position: absolute; inset: 0; display: none; background: #000; }
+  #ytWrap.on { display: block; }
+  #ytWrap iframe { width: 100%; height: 100%; border: 0; pointer-events: none; }
+  .corner { position: fixed; right: 2vh; top: 2vh; display: flex; align-items: center; gap: 1.5vh; padding: 1vh 1.4vh;
+    background: #000a; border-radius: 1.6vh; font-size: 2vh; color: #fff; opacity: .85; }
+  .corner img { width: 9vh; height: 9vh; background: #fff; border-radius: .8vh; padding: .4vh; }
+  .corner b { color: var(--accent2); letter-spacing: .2vh; }
+  .nextup { position: fixed; left: 2vh; bottom: 2vh; padding: 1vh 1.6vh; background: #000a; border-radius: 1.6vh;
+    font-size: 2.4vh; opacity: 0; transition: opacity .6s; max-width: 60vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nextup.show { opacity: .9; }
+  .nextup .who { color: var(--accent); font-weight: 700; }
+
+  .tag { display: inline-block; margin-top: 3vh; font-size: 2.6vh; padding: .6vh 1.6vh; border-radius: 99vh;
+    background: #ffffff1a; color: #f5c6dc; }
+
+  /* Feuille de paroles : plusieurs lignes à la fois, celle du moment mise en avant, les précédentes estompées.
+     C'est l'affichage de toutes les paroles depuis le 2026-12-21 (« L'affichage façon Deezer est mieux,
+     possible de l'avoir partout ») : par-dessus le clip pendant une chanson du karaoké, et en mode écoute. */
+  .sheet { position: fixed; left: 0; right: 0; bottom: 0; height: 56vh; display: none; overflow: hidden; text-align: center;
+    background: linear-gradient(to top, #000e 0%, #000c 60%, transparent 100%);
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 24%, #000 80%, transparent 100%);
+    mask-image: linear-gradient(to bottom, transparent 0%, #000 24%, #000 80%, transparent 100%); }
+  .sheet.on { display: block; }
+  .sheet-in { position: absolute; left: 9vw; right: 9vw; top: 0; will-change: transform; }
+  .s-line { padding: 1.2vh 0; opacity: .5; transform-origin: 50% 50%; transition: opacity .4s, transform .4s; }
+  .s-line.past { opacity: .25; }
+  .s-line.near { opacity: .8; }
+  .s-line.cur { opacity: 1; transform: scale(1.06); }
+  .sheet.sweep .s-line.cur { transform: scale(1.15); }
+  .s-text { font-size: 4.4vh; font-weight: 700; line-height: 1.2; }
+  .s-tr { font-size: 2.6vh; font-style: italic; color: #f5c6dc; margin-top: .3vh; }
+  .sheet.sweep .s-text { font-size: 5vh; }
+  .sheet.sweep .s-tr { font-size: 2.9vh; }
+  /* Le balayage de couleur est porté par un élément en ligne, pas par le bloc : son fond suit le texte comme
+     une seule longue bande, d'une ligne affichée à la suivante. Posé sur le bloc, il colorait les deux lignes
+     d'un texte replié en même temps, et une ligne courte (centrée) trop tard puis trop vite. */
+  .sheet.sweep .s-line.cur .s-text span { color: transparent; padding: .12em 0;
+    -webkit-box-decoration-break: slice; box-decoration-break: slice;
+    background: linear-gradient(90deg, var(--accent2) var(--p, 0%), #fff var(--p, 0%));
+    -webkit-background-clip: text; background-clip: text; }
+  /* décompte avant la première ligne : des points au-dessus d'elle, pendant les 4 dernières secondes de l'intro */
+  .s-dots { height: 5vh; line-height: 5vh; font-size: 3.6vh; letter-spacing: 1.2vh; color: var(--accent2); }
+
+  /* Mode écoute : le morceau que l'ampli joue, quand le karaoké se tait */
+  #listen { background: radial-gradient(ellipse at 30% 20%, #3b1d4f 0%, var(--bg) 60%); }
+  #lzBg { position: absolute; inset: -8vh; background-size: cover; background-position: center;
+    filter: blur(6vh) brightness(.38) saturate(1.2); }
+  .lz-head { position: fixed; left: 4vw; top: 4vh; right: 24vw; display: flex; align-items: center; gap: 3vh; }
+  .lz-head img { width: 16vh; height: 16vh; border-radius: 1.6vh; object-fit: cover; background: #ffffff14; flex: none;
+    box-shadow: 0 1vh 4vh #0008; }
+  .lz-tag { font-size: 2.2vh; color: var(--muted); text-transform: uppercase; letter-spacing: .3vh; }
+  .lz-title { font-size: 5.4vh; font-weight: 800; line-height: 1.1; margin-top: .8vh; }
+  .lz-artist { font-size: 3.4vh; color: #f5c6dc; margin-top: .8vh; }
+  #lzSheet { top: 24vh; bottom: 3vh; height: auto; background: none; }
+  #lzSheet .s-text { font-size: 5vh; }
+  #lzSheet .s-tr { font-size: 2.9vh; }
+  #lzNone { position: fixed; left: 0; right: 0; top: 54vh; text-align: center; font-size: 3.4vh; color: var(--muted); }
+
+  /* Barre d'avancement du morceau, tout en bas */
+  #prog { position: fixed; left: 0; right: 0; bottom: 0; height: .7vh; background: #ffffff24; display: none; }
+  #prog.on { display: block; }
+  #prog div { height: 100%; background: var(--accent2); transform-origin: 0 50%; transform: scaleX(0); }
+
+  /* Intermède : à qui le tour */
+  #interlude { background: radial-gradient(ellipse at center, #5a1f3f 0%, var(--bg) 70%); flex-direction: column;
+    align-items: center; justify-content: center; text-align: center; padding: 0 8vw; }
+  #interlude .mic { font-size: 12vh; }
+  #interlude .who { font-size: 13vh; font-weight: 800; color: var(--accent); line-height: 1.1; }
+  #interlude .title { font-size: 5vh; margin-top: 3vh; color: #f5c6dc; }
+  #interlude .count { font-size: 4vh; margin-top: 5vh; color: var(--muted); }
+
+  /* Attente de téléchargement */
+  .waiting { position: fixed; left: 0; right: 0; bottom: 6vh; text-align: center; font-size: 3vh; color: var(--accent2); display: none; }
+  .waiting.on { display: block; }
+
+  #toast { position: fixed; left: 50%; top: 4vh; transform: translateX(-50%); background: #000c; padding: 1.4vh 3vh;
+    border-radius: 99vh; font-size: 3vh; opacity: 0; transition: opacity .3s; }
+  #toast.show { opacity: 1; }
+  #status { position: fixed; left: 2vh; top: 2vh; font-size: 2vh; padding: .8vh 1.4vh; border-radius: 1vh;
+    background: #4a1f2b; color: #ffd0d0; display: none; }
+  #status.on { display: block; }
+  /* Écran en veille : un autre écran a la main (l'appli de la TV, le plus souvent) et joue la chanson */
+  #veille { position: fixed; left: 50%; top: 3vh; transform: translateX(-50%); max-width: 92vw; text-align: center;
+    font-size: 2.8vh; padding: 1.2vh 3vh; border-radius: 99vh; background: #000c; color: var(--accent2); display: none; }
+  #veille.on { display: block; }
+  #clickToStart { position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    background: #000c; font-size: 5vh; cursor: pointer; }
+  #clickToStart.on { display: flex; }
+</style>
+</head>
+<body>
+<section class="screen on" id="idle">
+  <div class="left">
+    <h1>Karao<span>ké</span></h1>
+    <p class="how">Scanne le QR code avec ton téléphone, cherche ta chanson et ajoute-la à la file.</p>
+    <div class="qr"><img id="qrBig" alt=""></div>
+    <p class="url" style="margin-top:3vh"><span id="host"></span>/<b id="codeBig"></b></p>
+  </div>
+  <div class="right">
+    <h2>File d'attente</h2>
+    <ol class="queue" id="idleQueue"></ol>
+    <div class="empty" id="idleEmpty">Personne pour l'instant. Lance-toi !</div>
+  </div>
+</section>
+
+<section class="screen" id="interlude">
+  <div class="mic">🎤</div>
+  <div class="who" id="ilWho"></div>
+  <div class="title" id="ilTitle"></div>
+  <div class="tag" id="ilTag" hidden></div>
+  <div class="count" id="ilCount"></div>
+</section>
+
+<section class="screen" id="play">
+  <video id="video" playsinline></video>
+  <div id="ytWrap"></div>
+  <div class="corner"><img id="qrSmall" alt=""><div>Rejoins<br><b id="codeSmall"></b></div></div>
+  <div class="nextup" id="nextup"></div>
+  <div class="sheet" id="sheet"><div class="sheet-in" id="sheetIn"></div></div>
+</section>
+
+<section class="screen" id="listen">
+  <div id="lzBg"></div>
+  <div class="lz-head">
+    <img id="lzCover" alt="">
+    <div><div class="lz-tag">♪ L'ampli joue</div><div class="lz-title" id="lzTitle"></div><div class="lz-artist" id="lzArtist"></div></div>
+  </div>
+  <div class="corner"><img id="qrListen" alt=""><div>Rejoins<br><b id="codeListen"></b></div></div>
+  <div class="sheet" id="lzSheet"><div class="sheet-in" id="lzSheetIn"></div></div>
+  <div id="lzNone"></div>
+</section>
+
+<div id="prog"><div id="progIn"></div></div>
+<div class="waiting" id="waiting"></div>
+<div id="status"></div>
+<div id="veille"></div>
+<div id="toast"></div>
+<div id="clickToStart">Appuie sur une touche pour lancer la chanson ▶</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
+  const INTERLUDE_SEC = 6;
+  const video = $("video");
+  const MUTED = new URLSearchParams(location.search).has("mute");  // pour les essais : /tv?mute
+  video.muted = MUTED;
+  let ws = null, state = null, currentQid = null, nowItem = null, interludeTimer = null, pageVer = null;
+  // Horloge de ce qui joue (vidéo locale ou lecteur YouTube intégré) ; null quand rien ne joue.
+  let clock = null, duration = () => 0, endedQid = null;
+
+  $("qrBig").src = $("qrSmall").src = $("qrListen").src = "/qr.svg";
+
+  function show(id) { for (const s of document.querySelectorAll(".screen")) s.classList.toggle("on", s.id === id); }
+  let toastTimer;
+  function toast(t) { $("toast").textContent = t; $("toast").classList.add("show"); clearTimeout(toastTimer); toastTimer = setTimeout(() => $("toast").classList.remove("show"), 3000); }
+  function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
+
+  // Page ouverte à l'instant par quelqu'un, ou rechargée d'elle-même (nouvelle version, voir onState) ? La
+  // première connexion d'une page neuve le dit à l'appli (fresh=1) : si l'appli de la TV vient d'être fermée
+  // pour passer sur cet écran, il prend la main tout de suite au lieu d'attendre qu'elle revienne.
+  let fresh = true;
+  try { fresh = !sessionStorage.getItem("rechargee"); sessionStorage.removeItem("rechargee"); } catch (e) {}
+
+  function connect() {
+    // embed=1 : cet écran sait faire la lecture directe
+    ws = new WebSocket(`ws://${location.host}/ws/tv?embed=1${fresh ? "&fresh=1" : ""}`);
+    fresh = false;
+    ws.onopen = () => {
+      setStatus("");
+      // la chanson s'est terminée pendant que l'appli redémarrait : on le lui redit
+      if (endedQid != null && endedQid === currentQid) send({ t: "ended", qid: endedQid });
+    };
+    ws.onmessage = (ev) => {
+      const m = JSON.parse(ev.data);
+      if (m.t === "state") onState(m); else if (m.t === "toast") toast(m.text); else if (m.t === "lyrics") onLyrics(m);
+      else if (m.t === "listen") onListen(m);
+    };
+    ws.onclose = () => { setStatus("Appli karaoké arrêtée ? Reconnexion…"); setVeille(""); setTimeout(connect, 2000); };
+  }
+  // Écran en veille : plusieurs écrans sont branchés et un autre a la main (l'appli de la TV passe avant cet
+  // écran). L'appli n'envoie alors ni chanson ni mode écoute (s.now et s.listen vides) : on reste à l'accueil.
+  function setVeille(why) {
+    const t = !why ? "" : why === "attente" ? "L'appli de la TV s'est débranchée : si elle ne revient pas, cet écran prend le relais dans quelques secondes"
+      : why === "pc" ? "Écran en veille : un autre écran du PC a la main"
+      : "Écran en veille : c'est l'appli de la TV qui joue · pour jouer ici, ferme-la (EXIT sur la télécommande)";
+    $("veille").textContent = t; $("veille").classList.toggle("on", !!t);
+  }
+  function setStatus(t) { $("status").textContent = t; $("status").classList.toggle("on", !!t); }
+
+  function renderQueue(ol, empty, items) {
+    ol.replaceChildren();
+    for (const it of items.slice(0, 8)) {
+      const li = el("li");
+      li.append(el("span", "who", it.by || "?"), el("span", "title", it.title || ""));
+      if (it.status === "preparing") li.append(el("span", "st", (it.step || "préparation") + "…"));
+      if (it.status === "error") li.append(el("span", "st", "indisponible"));
+      ol.append(li);
+    }
+    if (empty) empty.style.display = items.length ? "none" : "block";
+  }
+
+  function onState(s) {
+    // La page a changé sur le PC (nouvelle version) : on la recharge, mais jamais pendant une chanson.
+    if (s.ver) {
+      if (pageVer == null) pageVer = s.ver;
+      else if (s.ver !== pageVer && !s.now) {
+        try { sessionStorage.setItem("rechargee", "1"); } catch (e) {}  // pas une page neuve : voir `fresh`
+        location.reload(); return;
+      }
+    }
+    state = s;
+    setVeille(s.standby);
+    const u = new URL(s.url);
+    $("host").textContent = u.host; $("codeBig").textContent = $("codeSmall").textContent = $("codeListen").textContent = s.room;
+    renderQueue($("idleQueue"), $("idleEmpty"), s.queue);
+    if (!s.relay) setStatus("Relais injoignable : les téléphones ne peuvent pas ajouter de chansons pour l'instant.");
+    else if ($("status").textContent.startsWith("Relais")) setStatus("");
+
+    // Ligne d'état de l'appli (« En préparation : … », « Ensuite : … ») : en bas de l'accueil, et pendant
+    // la chanson dans le bandeau de gauche.
+    const w = $("waiting");
+    w.textContent = s.line || "";
+    w.classList.toggle("on", !s.now && !!s.line);
+    updateNextUp();
+
+    const qid = s.now ? s.now.qid : null;
+    if (qid !== currentQid) {
+      currentQid = qid;
+      nowItem = s.now;
+      clearInterval(interludeTimer);
+      clock = null;
+      stopEmbed();
+      stopVoice();
+      video.pause(); video.removeAttribute("src"); video.load();
+      $("clickToStart").classList.remove("on");
+      if (s.now) { dropListen(); startInterlude(s.now); return; }
+    }
+    // Rien au karaoké : les paroles du morceau que l'ampli joue (mode écoute), sinon l'accueil.
+    if (!s.now) { if (s.listen) setListen(s.listen); else { dropListen(); show("idle"); } }
+  }
+
+  function startInterlude(now) {
+    show("interlude");
+    $("ilWho").textContent = now.by || "";
+    $("ilTitle").textContent = now.title || "";
+    const found = now.lyrics && now.lyrics.found;
+    // `loose` : texte seul, sans fiche synchronisée, que rien n'a pu poser sur la voix ; il défile à l'estime
+    const words = found && now.lyrics.loose ? "paroles sans repères de temps" : "paroles à l'écran";
+    const tag = now.mode === "kara" ? (found ? (now.lyrics.loose ? "Voix retirée · " + words : "Voix retirée · paroles et phonétique à l'écran") : "Voix retirée · paroles introuvables")
+      : now.mode === "embed" ? (found ? "Lecture directe YouTube · voix d'origine · " + words : "Lecture directe YouTube")
+      : (found ? "Voix d'origine · " + words : "");
+    $("ilTag").textContent = tag; $("ilTag").hidden = !tag;
+    let n = INTERLUDE_SEC;
+    $("ilCount").textContent = `Ça commence dans ${n}…`;
+    interludeTimer = setInterval(() => {
+      n--;
+      if (n > 0) { $("ilCount").textContent = `Ça commence dans ${n}…`; return; }
+      clearInterval(interludeTimer);
+      play(now);
+    }, 1000);
+  }
+
+  function play(now) {
+    show("play");
+    setupLyrics(now);
+    setupVoice(now);
+    endedQid = null;
+    if (now.embed) { playEmbed(now); return; }
+    clock = () => video.currentTime;
+    duration = () => video.duration || 0;
+    video.src = now.src;
+    const seek = parseFloat(new URLSearchParams(location.search).get("seek"));  // pour les tests : /tv?seek=75
+    if (seek > 0) video.addEventListener("loadedmetadata", () => { video.currentTime = seek; }, { once: true });
+    startVideo(now.qid);
+  }
+  // Le navigateur peut refuser de lancer la vidéo (fenêtre cachée, geste attendu hors mode kiosque) : on le
+  // dit à l'écran et on réessaie toutes les 2 s, pour que la soirée ne reste pas bloquée sans personne au clavier.
+  function startVideo(qid) {
+    video.play().then(() => $("clickToStart").classList.remove("on"), () => {
+      if (currentQid !== qid) return;
+      $("clickToStart").classList.add("on");
+      setTimeout(() => { if (currentQid === qid && video.paused && $("clickToStart").classList.contains("on")) startVideo(qid); }, 2000);
+    });
+  }
+  function finished(qid) { endedQid = qid; send({ t: "ended", qid }); }
+
+  // ---------- lecture directe : lecteur YouTube intégré ----------
+  // Quand YouTube refuse le téléchargement, l'appli envoie `now.embed` (identifiant de la vidéo) au lieu de
+  // `now.src`. Le lecteur ne donne l'heure que quelques fois par seconde : on la prolonge entre deux relevés
+  // pour que le balayage des paroles reste fluide.
+  let ytApi = null, ytPlayer = null, ytPlaying = false, ytBase = 0, ytAt = 0, ytWatch = null, ytNudge = null;
+  function loadYtApi() {
+    if (!ytApi) ytApi = new Promise((resolve, reject) => {
+      window.onYouTubeIframeAPIReady = () => resolve(window.YT);
+      const s = document.createElement("script");
+      s.src = "https://www.youtube.com/iframe_api";
+      s.onerror = () => { ytApi = null; reject(new Error("api")); };
+      document.head.append(s);
+    });
+    return ytApi;
+  }
+  function stopEmbed() {
+    clearTimeout(ytWatch); clearTimeout(ytNudge);
+    if (ytPlayer) { try { ytPlayer.destroy(); } catch (e) {} }
+    ytPlayer = null; ytPlaying = false;
+    $("ytWrap").classList.remove("on"); $("ytWrap").replaceChildren();
+    video.style.display = "";
+  }
+  function ytTime() {
+    if (!ytPlayer || !ytPlayer.getCurrentTime) return 0;
+    const t = ytPlayer.getCurrentTime() || 0;
+    if (Math.abs(t - ytBase) > 0.001) { ytBase = t; ytAt = performance.now(); }  // nouveau relevé du lecteur
+    return ytPlaying ? ytBase + Math.min(0.6, (performance.now() - ytAt) / 1000) : ytBase;
+  }
+  function playEmbed(now) {
+    const qid = now.qid;
+    video.style.display = "none";
+    $("ytWrap").replaceChildren(el("div"));
+    $("ytWrap").classList.add("on");
+    ytBase = 0; ytAt = performance.now();
+    const fail = (why) => {
+      if (currentQid !== qid) return;
+      stopEmbed(); clock = null;
+      toast("Lecture impossible, chanson suivante.");
+      send({ t: "error", qid, why });
+    };
+    ytWatch = setTimeout(() => fail("le lecteur YouTube n'a pas démarré"), 45000);
+    loadYtApi().then((YT) => {
+      if (currentQid !== qid) return;
+      ytPlayer = new YT.Player($("ytWrap").firstChild, {
+        width: "100%", height: "100%", videoId: now.embed,
+        playerVars: { autoplay: 1, mute: MUTED ? 1 : 0, controls: 0, disablekb: 1, fs: 0, rel: 0, iv_load_policy: 3,
+                      playsinline: 1, hl: "fr", origin: location.origin },
+        events: {
+          onReady: (e) => {
+            if (currentQid !== qid) return;
+            if (MUTED) e.target.mute();
+            e.target.playVideo();
+            clock = ytTime;
+            duration = () => (ytPlayer && ytPlayer.getDuration ? ytPlayer.getDuration() || 0 : 0);
+            // toujours pas lancé au bout de 8 s : le navigateur attend un geste (hors mode kiosque)
+            ytNudge = setTimeout(() => { if (!ytPlaying && currentQid === qid) $("clickToStart").classList.add("on"); }, 8000);
+          },
+          onStateChange: (e) => {
+            if (currentQid !== qid) return;
+            ytTime();
+            ytPlaying = e.data === YT.PlayerState.PLAYING;
+            ytAt = performance.now();
+            if (ytPlaying) { clearTimeout(ytWatch); clearTimeout(ytNudge); $("clickToStart").classList.remove("on"); }
+            if (e.data === YT.PlayerState.ENDED) finished(qid);
+          },
+          // 101 et 150 : le propriétaire interdit le lecteur intégré ; 100 : vidéo retirée ; 153 : page mal déclarée
+          onError: (e) => fail("lecteur YouTube : erreur " + e.data),
+        },
+      });
+    }, () => fail("lecteur YouTube injoignable"));
+  }
+  function resume() { if (ytPlayer && ytPlayer.playVideo) ytPlayer.playVideo(); else video.play(); }
+  function togglePause() {
+    if (ytPlayer && ytPlayer.playVideo) { ytPlaying ? ytPlayer.pauseVideo() : ytPlayer.playVideo(); }
+    else if (video.getAttribute("src")) video.paused ? video.play() : video.pause();
+  }
+
+  // ---------- paroles ----------
+  let lines = null, lyrKey = null, lyrAdj = 0, lyrQid = null;
+  function setupLyrics(now) {
+    lyrQid = now.qid;
+    lines = now.lyrics && now.lyrics.found && now.lyrics.lines.length ? now.lyrics.lines : null;
+    // Le décalage manuel vaut pour un jeu de temps : des paroles recalées depuis (rev) repartent de zéro. Il
+    // ne dépend pas du niveau de voix du fichier joué : la clé reste celle de la version karaoké.
+    const src = now.src ? now.src.replace(/\.v\d\d\.mp4$/, ".kara.mp4") : "embed:" + now.embed;
+    lyrKey = "lyr-adj:" + src + (now.lyrics && now.lyrics.rev ? ":" + now.lyrics.rev : "");
+    lyrAdj = parseFloat(localStorage.getItem(lyrKey) || "0");
+    // Temps à l'estime (`loose`) : la feuille défile sans balayage ; sinon la ligne du moment est balayée.
+    fillSheet(kSheet, lines, !!(lines && now.lyrics.loose));
+  }
+
+  // ---------- feuille de paroles ----------
+  // Plusieurs lignes à la fois : celle du moment mise en avant, les précédentes estompées, et la feuille
+  // glisse pour la garder à hauteur d'œil. Elle sert à toutes les paroles : celles d'une chanson du karaoké
+  // (ligne du moment agrandie et balayée, mot à mot quand les mots ont leurs temps), celles du morceau que
+  // l'ampli joue (mode écoute, balayage régulier aux temps de la fiche), et celles dont les temps sont à
+  // l'estime (`lyrics.loose` : texte seul, que rien n'a pu poser sur la voix) : la feuille glisse alors en
+  // continu, sans balayage de couleur, puisqu'on ne sait pas au juste où en est le chant.
+  const FOCUS = 0.45;  // hauteur de la ligne du moment dans le cadre
+  function makeSheet(box, inner, count) {  // count : décompte en points avant la première ligne
+    return { box, inner, count: !!count, dots: null, rows: [], mid: [], stops: null, lines: null, loose: false, idx: -2, y: null, measured: false };
+  }
+  function fillSheet(sh, lns, loose) {
+    sh.lines = lns && lns.length ? lns : null;
+    sh.loose = !!loose; sh.idx = -2; sh.y = null; sh.measured = false; sh.rows = []; sh.stops = null; sh.dots = null;
+    sh.inner.replaceChildren();
+    sh.box.classList.toggle("on", !!sh.lines);
+    sh.box.classList.toggle("sweep", !!sh.lines && !sh.loose);
+    if (!sh.lines) return;
+    if (sh.count && !sh.loose) { sh.dots = el("div", "s-dots"); sh.inner.append(sh.dots); }
+    for (const ln of sh.lines) {
+      const row = el("div", "s-line"), txt = el("div", "s-text");
+      txt.append(el("span", null, ln.text));
+      row.append(txt);
+      if (ln.tr) row.append(el("div", "s-tr", ln.tr));
+      sh.inner.append(row); sh.rows.push(row);
+    }
+  }
+  function tickSheet(sh, t, dt) {
+    const L = sh.lines;
+    if (!L) return;
+    if (!sh.measured) {  // le milieu de chaque ligne, mesuré une fois la feuille à l'écran
+      if (!sh.rows[0].offsetHeight) return;
+      sh.mid = sh.rows.map((r) => r.offsetTop + r.offsetHeight / 2);
+      sh.measured = true;
+    }
+    let i = -1;
+    while (i + 1 < L.length && L[i + 1].t <= t + 0.15) i++;
+    if (i !== sh.idx) {
+      sh.idx = i;
+      sh.rows.forEach((r, k) => {
+        r.className = "s-line" + (k === i ? " cur" : sh.loose && Math.abs(k - i) === 1 ? " near" : k < i ? " past" : "");
+      });
+      // ligne alignée mot à mot : la couleur atteindra chaque mot à son instant (wordStops)
+      sh.stops = !sh.loose && i >= 0 ? wordStops(L[i], sh.rows[i].firstChild.firstChild) : null;
+    }
+    let target = sh.mid[Math.max(0, i)];
+    if (sh.loose && i >= 0 && i + 1 < L.length) {  // entre deux lignes, au prorata du temps
+      target += (sh.mid[i + 1] - sh.mid[i]) * Math.max(0, Math.min(1, (t - L[i].t) / Math.max(0.5, L[i + 1].t - L[i].t)));
+    }
+    sh.y = sh.y == null ? target : sh.y + (target - sh.y) * Math.min(1, dt * 5);
+    sh.inner.style.transform = `translateY(${(sh.box.clientHeight * FOCUS - sh.y).toFixed(1)}px)`;
+    if (!sh.loose && i >= 0) {
+      const p = Math.max(0, Math.min(1, sh.stops ? sweepAt(sh.stops, t) : (t - L[i].t) / Math.max(0.3, L[i].end - L[i].t)));
+      sh.rows[i].firstChild.firstChild.style.setProperty("--p", (p * 100).toFixed(1) + "%");
+    }
+    if (sh.dots) {  // intro : décompte en points pendant les 4 dernières secondes
+      const left = L[0].t - t, dots = i < 0 && left <= 4 && left > 0 ? "●".repeat(Math.ceil(left)) : "";
+      if (sh.dots.textContent !== dots) sh.dots.textContent = dots;
+    }
+  }
+  const kSheet = makeSheet($("sheet"), $("sheetIn"), true);  // pendant une chanson du karaoké
+  const lzSheet = makeSheet($("lzSheet"), $("lzSheetIn"));    // en mode écoute
+  window.addEventListener("resize", () => { kSheet.measured = lzSheet.measured = false; });
+
+  // ---------- mode écoute : les paroles du morceau que l'ampli joue ----------
+  // Quand le karaoké ne joue rien et que l'ampli de la maison joue un morceau, l'appli envoie `state.listen` :
+  // titre, artiste, pochette, durée, paroles (null tant qu'elle les cherche, found = false s'il n'y en a pas)
+  // et la position à l'instant de l'envoi. L'écran prolonge cette position avec sa propre horloge ; l'appli la
+  // corrige par un message « listen » dès qu'elle la connaît mieux, à une pause, à une reprise, à un saut.
+  // Les flèches ↑ / ↓ décalent les paroles, une fois pour toutes : c'est le retard de l'ampli à dire où il en est.
+  let listen = null, lzBase = 0, lzAt = 0, lzKnown = false, lzShown = null, lzAdj = parseFloat(localStorage.getItem("lyr-adj:ecoute") || "0");
+  // Tant que l'ampli n'a pas dit où il en est (`pos` à null : certaines sources ne le disent jamais), la
+  // feuille reste en haut, immobile : mieux vaut des paroles qui ne bougent pas que des paroles à côté.
+  function lzClock() { return listen && listen.playing && lzKnown ? lzBase + (performance.now() - lzAt) / 1000 : lzBase; }
+  // `was` : où en était l'horloge juste AVANT ce message, lue avec l'ancien état de lecture. La lire après
+  // avoir changé `listen.playing` ajouterait la durée d'une pause, ou perdrait le temps écoulé depuis le
+  // dernier repère, quand le message ne dit pas la position (`pos` à null).
+  function lzSet(pos, playing, was) {
+    listen.playing = !!playing;
+    if (pos != null) { lzKnown = true; lzBase = pos; } else lzBase = was;
+    lzAt = performance.now();
+  }
+  function dropListen() {
+    if (!listen) return;
+    listen = null; lzShown = null;
+    fillSheet(lzSheet, null);
+  }
+  function setListen(l) {
+    const fresh = !listen || listen.id !== l.id;
+    const was = fresh ? 0 : lzClock();  // avant de remplacer `listen` : le nouvel état porte déjà le nouveau `playing`
+    if (fresh) lzKnown = false;
+    listen = l;
+    lzSet(l.pos, l.playing, was);
+    if (fresh) {
+      lzShown = null;
+      $("lzTitle").textContent = l.title || "";
+      $("lzArtist").textContent = [l.artist, l.album].filter(Boolean).join(" · ");
+      const img = $("lzCover");
+      img.hidden = !l.cover;
+      if (l.cover) img.src = l.cover; else img.removeAttribute("src");
+      $("lzBg").style.backgroundImage = l.cover ? `url("${l.cover}")` : "";
+    }
+    show("listen");
+    const ly = l.lyrics && l.lyrics.found && l.lyrics.lines && l.lyrics.lines.length ? l.lyrics : null;
+    const shown = ly ? `${ly.rev || ""}:${ly.lines.length}:${ly.loose ? 1 : 0}` : l.lyrics ? "aucune" : "recherche";
+    if (shown !== lzShown) {
+      lzShown = shown;
+      fillSheet(lzSheet, ly ? ly.lines : null, ly && ly.loose);
+      $("lzNone").textContent = ly || !l.lyrics ? "" : "Pas de paroles pour ce morceau";
+    }
+  }
+  function onListen(m) {
+    if (!listen || m.id !== listen.id) return;
+    if (m.duration) listen.duration = m.duration;
+    lzSet(m.pos, m.playing, lzClock());
+  }
+
+  // ---------- barre d'avancement ----------
+  let progOn = false;
+  function tickProgress() {
+    let cur = 0, total = 0;
+    if (listen) { cur = lzClock(); total = listen.duration || 0; }
+    else if (clock) { cur = clock(); total = duration(); }
+    const on = total > 0;
+    if (on !== progOn) { progOn = on; $("prog").classList.toggle("on", on); }
+    if (on) $("progIn").style.transform = `scaleX(${Math.max(0, Math.min(1, cur / total)).toFixed(4)})`;
+  }
+  // Paroles affinées pendant la chanson : l'appli aligne les paroles mot à mot après coup (la moitié de la
+  // durée du morceau) et les envoie dès qu'elles sont prêtes. Le décalage réglé à la main repart de zéro,
+  // puisqu'il valait pour les anciens temps (la clé change avec lyrics.rev).
+  function onLyrics(m) {
+    if (m.qid !== currentQid || !nowItem) return;
+    nowItem.lyrics = m.lyrics;
+    if (lyrQid === m.qid) setupLyrics(nowItem);
+  }
+  // Balayage mot à mot. Quand la ligne a été alignée mot à mot (cur.w : le début de chaque mot), la couleur
+  // atteint chaque mot à son instant au lieu d'avancer à vitesse constante. Rend les étapes [instant, part
+  // du texte colorée], ou null : balayage régulier, comme pour une ligne sans temps de mots. `span` : l'élément
+  // en ligne qui porte le texte de la ligne (ses boîtes sont mesurées au même instant : l'agrandissement de la
+  // ligne du moment, en cours ou fini, ne change pas les proportions).
+  function wordStops(cur, span) {
+    const node = span && span.firstChild;
+    if (!cur || !cur.w || !node) return null;
+    const words = [...cur.text.matchAll(/\S+/g)];
+    // le texte replié occupe plusieurs boîtes ; le dégradé les parcourt à la suite, comme une seule bande
+    const boxes = [...span.getClientRects()], total = boxes.reduce((s, b) => s + b.width, 0);
+    if (words.length !== cur.w.length || !total) return null;
+    const r = document.createRange();
+    const before = (idx) => {  // part de la bande qui précède le caractère idx
+      r.setStart(node, idx); r.setEnd(node, idx + 1);
+      const c = r.getClientRects()[0];
+      if (!c) return null;
+      const y = (c.top + c.bottom) / 2;
+      let acc = 0;
+      for (const b of boxes) { if (y >= b.top && y <= b.bottom) return (acc + c.left - b.left) / total; acc += b.width; }
+      return null;
+    };
+    const xs = words.map((m) => before(m.index));
+    if (xs.some((x) => x == null)) return null;
+    const out = [];
+    words.forEach((m, k) => {
+      const last = k + 1 === words.length, t0 = cur.w[k], t1 = last ? cur.end : cur.w[k + 1];
+      out.push([t0, xs[k]]);
+      // un mot suivi d'un silence ne met pas ce silence à se colorer : au plus 0,1 s par lettre
+      const cap = Math.max(0.35, 0.1 * m[0].length);
+      if (t1 - t0 > cap) out.push([t0 + cap, last ? 1 : xs[k + 1]]);
+    });
+    out.push([Math.max(cur.end, out[out.length - 1][0]), 1]);
+    return out;
+  }
+  function sweepAt(stops, t) {
+    let k = -1;
+    while (k + 1 < stops.length && stops[k + 1][0] <= t) k++;
+    if (k < 0) return 0;
+    if (k + 1 === stops.length) return stops[k][1];
+    const [t0, x0] = stops[k], [t1, x1] = stops[k + 1];
+    return x0 + (x1 - x0) * (t - t0) / Math.max(0.001, t1 - t0);
+  }
+  let lastFrame = performance.now();
+  function tickLyrics() {
+    requestAnimationFrame(tickLyrics);
+    const frame = performance.now(), dt = Math.min(0.25, (frame - lastFrame) / 1000);
+    lastFrame = frame;
+    tickProgress();
+    if (listen) { tickSheet(lzSheet, lzClock() - lzAdj, dt); return; }
+    if (!lines || !clock) return;
+    tickSheet(kSheet, clock() - lyrAdj, dt);
+  }
+  requestAnimationFrame(tickLyrics);
+  function shiftLyrics(d) {
+    const said = (adj) => toast(adj === 0 ? "Paroles : calage d'origine" : `Paroles ${adj > 0 ? "retardées" : "avancées"} de ${Math.abs(adj).toFixed(2).replace(".", ",")} s`);
+    if (listen) {  // mode écoute : un seul décalage, gardé d'un morceau à l'autre
+      if (!lzSheet.lines) return;
+      lzAdj = Math.round((lzAdj + d) * 100) / 100;
+      localStorage.setItem("lyr-adj:ecoute", String(lzAdj));
+      said(lzAdj);
+      return;
+    }
+    if (!lines || !clock) return;
+    lyrAdj = Math.round((lyrAdj + d) * 100) / 100;
+    localStorage.setItem(lyrKey, String(lyrAdj));
+    said(lyrAdj);
+  }
+
+  // ---------- niveau de la voix (touches + et −) ----------
+  // Pour une chanson dont la voix a été retirée, l'appli fournit deux pistes son alignées à l'échantillon près :
+  // la version karaoké (accompagnement + un fond de voix) et la voix seule. Tant que personne ne touche au
+  // réglage, la vidéo joue son propre son, comme toujours. À la première pression, les deux pistes sont
+  // chargées en mémoire et jouées ensemble (karaoké + g × voix seule), calées sur l'image, et la vidéo se
+  // tait : le niveau change alors sans coupure. Deux lecteurs <audio> ne conviendraient pas : quelques
+  // millisecondes d'écart entre eux suffisent à donner un son creux à la voix.
+  const VOICE_STEPS = [0, null, 0.25, 0.35, 0.5, 0.7, 1];  // part de la voix d'origine ; null : le fond de voix de la version karaoké
+  let voice = null, vSteps = [], vIdx = 0, mix = null, actx = null, gVoice = null, gFade = null;
+  let mixHold = null;  // position de la vidéo à sa dernière mise en route, tant que le mélange ne s'y est pas calé
+
+  function setupVoice(now) {
+    stopVoice();
+    voice = now.voice && now.src ? now.voice : null;
+    if (!voice) return;
+    vSteps = VOICE_STEPS.map((p) => (p == null ? voice.guide : p));
+    vIdx = startStep();
+  }
+  // Le cran de départ est celui du son que joue la vidéo : `start` (part de voix d'origine dans `src`, par
+  // exemple 0,35 quand la chanson démarre avec la voix moyenne) ; sans lui, fond de voix ou voix d'origine.
+  function startStep() {
+    if (typeof voice.start !== "number") return voice.level >= 1 ? vSteps.length - 1 : 1;
+    let best = 0;
+    vSteps.forEach((p, i) => { if (Math.abs(p - voice.start) < Math.abs(vSteps[best] - voice.start)) best = i; });
+    return best;
+  }
+  function stopVoice() {
+    if (mix) haltMix(mix);
+    mix = null; voice = null;
+    hushVideo(false);
+  }
+  // Pendant le mélange, la vidéo se tait par un volume presque nul, pas par « muet » : muette, Chrome la cale
+  // sur l'horloge du PC au lieu de celle de la sortie son, et le mélange finirait par dériver de l'image.
+  // Elle baisse en 50 ms, le temps que le mélange monte : une coupure nette claquerait.
+  let hushTimer = 0;
+  function hushVideo(on) {
+    clearInterval(hushTimer);
+    if (!on) { video.volume = 1; return; }
+    if (video.volume <= 0.0005) return;
+    const steps = [0.5, 0.2, 0.06, 0.015, 0.0005];
+    let i = 0;
+    hushTimer = setInterval(() => { video.volume = steps[i++]; if (i >= steps.length) clearInterval(hushTimer); }, 10);
+  }
+  function shiftVoice(d) {
+    if (currentQid == null || !clock) return;  // rien ne joue
+    if (!voice) { toast("Réglage de la voix : indisponible pour cette chanson."); return; }
+    vIdx = Math.max(0, Math.min(vSteps.length - 1, vIdx + d));
+    const p = vSteps[vIdx];
+    toast(`Voix : ${Math.round(p * 100)} %` + (p === 0 ? " (effacée)" : p === 1 ? " (voix d'origine)" : p === voice.guide ? " (fond de voix)" : ""));
+    if (!mix) loadMix();
+    else if (mix.kara) setMixLevel(mix, false);
+  }
+
+  function loadMix() {
+    const m = mix = { kara: null, only: null, src: null, when: 0, offset: 0, err: 0, bad: 0, timer: 0, poll: 0, resyncs: 0 };
+    const fail = (e) => {
+      if (mix !== m) return;
+      console.warn("voix :", e);
+      haltMix(m); mix = null; hushVideo(false);
+      vIdx = startStep();
+      toast("Réglage de la voix : indisponible pour cette chanson.");
+    };
+    try {
+      if (!actx) {
+        // 44,1 kHz : la fréquence des deux pistes, rien à rééchantillonner au chargement. « playback » : de plus
+        // gros blocs de sortie, donc moins de risque de trou dans le son quand le PC est chargé (Demucs tourne
+        // pendant les chansons) ; le retard que cela ajoute est compté dans le calage sur l'image.
+        actx = new AudioContext({ sampleRate: 44100, latencyHint: "playback" });
+        gVoice = actx.createGain(); gFade = actx.createGain();
+        const out = actx.createGain();
+        out.gain.value = MUTED ? 0 : 1;
+        gVoice.connect(gFade); gFade.connect(out); out.connect(actx.destination);
+        // Un signal inaudible (-120 dB) en permanence : Chrome endort la sortie d'un contexte resté silencieux
+        // 30 s (entre deux chansons, pendant une pause), et l'heure du contexte fait un saut au réveil.
+        const hum = actx.createConstantSource();
+        hum.offset.value = 1e-6; hum.connect(actx.destination); hum.start();
+      }
+      if (actx.state !== "running") actx.resume();
+    } catch (e) { fail(e); return; }
+    const get = (url) => fetch(url).then((r) => { if (!r.ok) throw new Error(url + " : " + r.status); return r.arrayBuffer(); })
+      .then((b) => actx.decodeAudioData(b));
+    Promise.all([get(voice.kara), get(voice.only)]).then(([kara, only]) => {
+      if (mix !== m) return;  // la chanson a changé pendant le chargement
+      m.kara = kara; m.only = only;
+      syncMix();
+    }, fail);
+  }
+
+  // Heure du contexte audio de ce qui sort des enceintes à cet instant (son heure courante est en avance du
+  // délai de sortie).
+  function heardTime() {
+    const now = actx.currentTime, ts = actx.getOutputTimestamp ? actx.getOutputTimestamp() : null;
+    if (ts && ts.contextTime > 0) {
+      const h = ts.contextTime + (performance.now() - ts.performanceTime) / 1000;
+      if (h <= now + 0.005 && h > now - 0.5) return h;
+    }
+    return now - (actx.outputLatency || 0) - (actx.baseLatency || 0);
+  }
+
+  // Lance, recale ou arrête les deux pistes selon ce que fait la vidéo : appelée à chacun de ses événements,
+  // et une fois par seconde.
+  function syncMix() {
+    const m = mix;
+    if (!m || !m.kara) return;
+    if (actx.state !== "running") {  // le navigateur a suspendu le mélange : la vidéo reprend son propre son
+      haltMix(m); hushVideo(false); actx.resume();
+      return;
+    }
+    if (video.paused || video.ended || video.seeking || video.readyState < 3) { haltMix(m); return; }
+    if (m.src) {
+      m.err = m.offset + (heardTime() - m.when) - video.currentTime;  // avance du son sur l'image
+      if (Math.abs(m.err) < 0.07) { m.bad = 0; return; }
+      if (++m.bad < 2) return;  // un relevé isolé ne suffit pas
+      console.log("voix : recalage, écart de " + Math.round(m.err * 1000) + " ms");
+      m.resyncs++;
+      haltMix(m);
+    }
+    // La vidéo vient de (re)partir : son horloge met quelques dizaines de millisecondes à démarrer pour de bon.
+    // On attend qu'elle ait avancé de 0,1 s avant de s'y caler, sinon le son part 50 ms en avance sur l'image.
+    if (mixHold != null) {
+      const moved = video.currentTime - mixHold;
+      if (moved >= 0 && moved < 0.1) { clearTimeout(m.poll); m.poll = setTimeout(syncMix, 50); return; }
+      mixHold = null;
+    }
+    const when = actx.currentTime + 0.15;
+    const offset = video.currentTime + (when - heardTime());  // où en sera l'image quand `when` sortira des enceintes
+    if (offset < 0 || offset > m.kara.duration - 0.3) return;
+    const a = actx.createBufferSource(), b = actx.createBufferSource();
+    a.buffer = m.kara; b.buffer = m.only;
+    a.connect(gFade); b.connect(gVoice);
+    setMixLevel(m, true);
+    gFade.gain.cancelScheduledValues(when);
+    gFade.gain.setValueAtTime(0, when);
+    gFade.gain.linearRampToValueAtTime(1, when + 0.05);
+    a.start(when, offset); b.start(when, offset);  // même instant, même position : les deux pistes restent alignées
+    m.src = [a, b]; m.when = when; m.offset = offset; m.bad = 0; m.err = 0;
+    // La vidéo se tait au moment où le mélange prend le relais (les deux mettent le même délai à sortir).
+    m.timer = setTimeout(() => { if (mix === m && m.src) hushVideo(true); }, 150);
+  }
+  function haltMix(m) {
+    clearTimeout(m.timer); clearTimeout(m.poll);
+    if (!m.src) return;
+    const t = actx.currentTime;
+    gFade.gain.cancelScheduledValues(t);
+    gFade.gain.setTargetAtTime(0, t, 0.008);  // 40 ms de fondu, pour ne pas claquer
+    for (const s of m.src) { try { s.stop(t + 0.04); } catch (e) {} }
+    m.src = null;
+  }
+  // Le gain est négatif pour effacer le fond de voix. La somme dépasse alors le plein niveau sur de rares
+  // crêtes (au plus 0,007 % des échantillons, mesuré sur 10 chansons) : la sortie les écrête, comme l'appli
+  // le fait déjà en fabriquant la version karaoké. Baisser l'ensemble pour les éviter coûterait jusqu'à 3,5 dB.
+  function setMixLevel(m, atStart) {
+    const g = (vSteps[vIdx] - voice.guide) / (1 - voice.guide);  // gain de la piste « voix seule »
+    const t = actx.currentTime;
+    gVoice.gain.cancelScheduledValues(t);
+    if (atStart) gVoice.gain.setValueAtTime(g, t); else gVoice.gain.setTargetAtTime(g, t, 0.05);
+  }
+  for (const ev of ["playing", "seeked"]) video.addEventListener(ev, () => { mixHold = video.currentTime; syncMix(); });
+  for (const ev of ["pause", "waiting", "seeking", "ended"]) video.addEventListener(ev, syncMix);
+  setInterval(syncMix, 1000);
+  // Pour le diagnostic depuis la console : état du réglage, et la sortie du mélange pour y brancher une mesure.
+  window.voixEtat = () => ({ dispo: !!voice, niveau: voice ? vSteps[vIdx] : null, charge: !!(mix && mix.kara), joue: !!(mix && mix.src),
+    ecartMs: mix ? Math.round(mix.err * 1000) : null, recalages: mix ? mix.resyncs : 0, volumeVideo: video.volume,
+    contexte: actx ? actx.state : null, actx, sortie: gFade, pistes: mix ? [mix.kara, mix.only] : null });
+
+  // Bandeau de gauche pendant la chanson : la ligne d'état de l'appli. Visible au début et à la fin de la
+  // chanson, et 8 s chaque fois que son texte change (une chanson ajoutée, une étape de préparation).
+  let nuText = "", nuUntil = 0;
+  function updateNextUp() {
+    const line = (state && state.line) || "";
+    if (line !== nuText) { nuText = line; nuUntil = performance.now() + 8000; }
+    $("nextup").textContent = line;
+  }
+  setInterval(() => {
+    const nu = $("nextup");
+    if (!clock || !nuText) { nu.classList.remove("show"); return; }
+    const cur = clock(), total = duration();
+    nu.classList.toggle("show", cur < 12 || (total > 0 && total - cur < 25) || performance.now() < nuUntil);
+  }, 500);
+  video.addEventListener("ended", () => finished(currentQid));
+  video.addEventListener("error", () => { if (video.getAttribute("src")) { clock = null; toast("Lecture impossible, chanson suivante."); send({ t: "error", qid: currentQid, why: "vidéo illisible" }); } });
+
+  // Raccourcis clavier sur le PC : espace = pause, N ou → = suivante, ↑/↓ = paroles plus tôt/plus tard,
+  // + / − = voix plus forte/moins forte (« = » vaut « + » : c'est la même touche, sans majuscule), F = plein écran
+  document.addEventListener("keydown", (e) => {
+    if ($("clickToStart").classList.contains("on")) { $("clickToStart").classList.remove("on"); resume(); return; }
+    const plain = !e.ctrlKey && !e.altKey && !e.metaKey;  // Ctrl + « + » : le zoom du navigateur, pas la voix
+    if (e.key === " ") { e.preventDefault(); togglePause(); }
+    else if (e.key === "n" || e.key === "N" || e.key === "ArrowRight") { if (currentQid != null) send({ t: "skip", qid: currentQid }); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); shiftLyrics(-0.25); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); shiftLyrics(0.25); }
+    else if (plain && (e.key === "+" || e.key === "=")) { e.preventDefault(); shiftVoice(1); }
+    else if (plain && e.key === "-") { e.preventDefault(); shiftVoice(-1); }
+    else if (e.key === "f" || e.key === "F") { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); }
+  });
+  $("clickToStart").addEventListener("click", () => { $("clickToStart").classList.remove("on"); resume(); });
+
+  connect();
+})();
+</script>
+</body>
+</html>

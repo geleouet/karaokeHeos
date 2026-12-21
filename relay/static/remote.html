@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14101f">
+<title>Karaoké</title>
+<style>
+  :root {
+    --bg: #14101f; --panel: #1f1930; --panel2: #2a2240; --text: #f3eefc;
+    --muted: #a99fc2; --accent: #ff4f8b; --accent2: #ffb347; --ok: #4fd18b; --err: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { padding: env(safe-area-inset-top) 0 calc(env(safe-area-inset-bottom) + 24px); }
+  header { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 10px;
+    padding: 12px 16px; background: rgba(20,16,31,.92); backdrop-filter: blur(8px); }
+  header h1 { margin: 0; font-size: 20px; letter-spacing: .5px; }
+  header h1 span { color: var(--accent); }
+  .code { margin-left: auto; font-weight: 700; letter-spacing: 3px; color: var(--accent2); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.ok { background: var(--ok); } .dot.err { background: var(--err); }
+  main { padding: 0 16px; max-width: 640px; margin: 0 auto; }
+  .banner { margin: 8px 0 12px; padding: 10px 12px; border-radius: 10px; background: var(--panel2);
+    color: var(--muted); font-size: 14px; }
+  .banner.err { color: #ffd0d0; background: #4a1f2b; }
+  .now { padding: 14px; border-radius: 14px; margin: 8px 0 18px;
+    background: linear-gradient(135deg, #3b1d4f, #5a1f3f); }
+  .now small { color: #f5c6dc; text-transform: uppercase; font-size: 11px; letter-spacing: 1px; }
+  .now .title { font-size: 18px; font-weight: 650; margin: 4px 0 2px; }
+  .now .by { color: #f5c6dc; font-size: 14px; }
+  .now .actions { margin-top: 10px; display: flex; gap: 8px; }
+  form { display: flex; gap: 8px; margin: 0 0 12px; }
+  input[type=search], input[type=text] { flex: 1; min-width: 0; padding: 12px 14px; font-size: 16px;
+    color: var(--text); background: var(--panel); border: 1px solid #3a3157; border-radius: 12px; outline: none; }
+  input:focus { border-color: var(--accent); }
+  button { padding: 12px 16px; font-size: 15px; font-weight: 600; color: #fff; background: var(--accent);
+    border: 0; border-radius: 12px; cursor: pointer; }
+  button.ghost { background: var(--panel2); color: var(--text); }
+  button.small { padding: 8px 12px; font-size: 14px; }
+  button:disabled { opacity: .5; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); margin: 18px 0 8px; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li.item { display: flex; align-items: center; gap: 10px; padding: 8px; margin-bottom: 6px;
+    background: var(--panel); border-radius: 12px; }
+  li.item img { width: 72px; height: 54px; object-fit: cover; border-radius: 8px; flex: none; background: var(--panel2); }
+  li.item .meta { flex: 1; min-width: 0; }
+  li.item .t { font-weight: 600; font-size: 15px; display: -webkit-box; -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical; overflow: hidden; }
+  li.item .s { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  li.item .pos { width: 26px; text-align: center; color: var(--accent2); font-weight: 700; flex: none; }
+  .status { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--panel2); color: var(--muted); }
+  .status.ready { color: var(--ok); } .status.error { color: var(--err); }
+  .empty { color: var(--muted); font-size: 14px; padding: 8px 2px; }
+  .hint { color: var(--muted); font-size: 13px; margin: -4px 0 8px; }
+  .toggle { display: flex; align-items: center; gap: 8px; font-size: 14px; margin: 0 0 12px; color: var(--text); }
+  .toggle input { width: 20px; height: 20px; accent-color: var(--accent); }
+  #toast { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 20px); transform: translateX(-50%);
+    background: #000c; color: #fff; padding: 10px 16px; border-radius: 999px; font-size: 14px;
+    opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 90vw; }
+  #toast.show { opacity: 1; }
+  #notices { position: sticky; top: 56px; z-index: 2; display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px; }
+  .notice { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 12px; font-size: 14px;
+    box-shadow: 0 4px 14px #0008; }
+  .notice.ok { background: #173d2c; color: #c9f5dc; }
+  .notice.error { background: #4a1f2b; color: #ffd6dc; }
+  .notice.wait { background: var(--panel2); color: var(--text); }
+  .notice span { flex: 1; }
+  .notice button { background: transparent; padding: 0 4px; font-size: 18px; line-height: 1; color: inherit; }
+  .mine { margin: 0 0 14px; padding: 10px 12px; border-radius: 14px; background: var(--panel); border: 1px solid #3a3157; }
+  .mine h2 { margin: 0 0 6px; }
+  .mine .row { display: flex; gap: 8px; align-items: center; padding: 6px 0; font-size: 14px; }
+  .mine .row .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  li.toolong img, li.toolong .meta { opacity: .45; }
+  .badge.long { background: #4a1f2b; color: #ffb3c0; }
+  .badge.warn { background: #4a3a17; color: #ffd98a; }
+  .badge.src { background: #1d3350; color: #a8d0ff; }
+  .badge { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: #173d2c; color: var(--ok); white-space: nowrap; }
+  /* Aide à la saisie : chansons proposées pendant la frappe */
+  #suggest { margin: -4px 0 12px; }
+  #suggest li { display: flex; align-items: center; gap: 10px; padding: 6px 8px; margin-bottom: 4px;
+    background: var(--panel2); border-radius: 10px; cursor: pointer; }
+  #suggest img { width: 40px; height: 40px; border-radius: 6px; flex: none; background: var(--panel); object-fit: cover; }
+  #suggest .meta { flex: 1; min-width: 0; }
+  #suggest .t { font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #suggest .s, #suggest .d { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #suggest .d { flex: none; }
+  /* Volume de l'ampli */
+  .amp { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; padding: 8px 10px; border-radius: 14px;
+    background: var(--panel); border: 1px solid #3a3157; }
+  .amp .info { flex: 1; min-width: 0; }
+  .amp .name { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .amp .bar { height: 6px; border-radius: 3px; background: var(--panel2); margin-top: 6px; overflow: hidden; }
+  .amp .bar div { height: 100%; width: 0; background: var(--accent2); border-radius: 3px; transition: width .2s; }
+  .amp.muted .bar div { background: var(--muted); }
+  .amp button { min-width: 46px; padding: 10px 0; font-size: 17px; }
+  dialog { border: 0; border-radius: 16px; background: var(--panel); color: var(--text); width: min(92vw, 420px); }
+  dialog::backdrop { background: #000a; }
+  dialog form { flex-direction: column; margin: 0; }
+  dialog p { margin: 0 0 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <div class="dot" id="dot"></div>
+  <h1>Karao<span>ké</span></h1>
+  <button class="ghost small" id="whoami" type="button" title="Changer de nom"></button>
+  <div class="code" id="code"></div>
+</header>
+<main>
+  <div class="banner" id="banner">Connexion…</div>
+  <div id="notices"></div>
+
+  <section class="mine" id="mine" hidden>
+    <h2>Mes chansons</h2>
+    <div id="mineList"></div>
+  </section>
+  <div class="hint" id="line" hidden></div>
+
+  <section class="now" id="now" hidden>
+    <small>En cours</small>
+    <div class="title" id="nowTitle"></div>
+    <div class="by" id="nowBy"></div>
+    <div class="actions"><button class="ghost small" id="skip" type="button">Passer ⏭</button></div>
+  </section>
+
+  <section class="amp" id="amp" hidden>
+    <div class="info"><div class="name" id="ampName"></div><div class="bar"><div id="ampFill"></div></div></div>
+    <button class="ghost" id="ampMute" type="button" title="Couper ou remettre le son">🔇</button>
+    <button class="ghost" id="ampDown" type="button" title="Moins fort">−</button>
+    <button class="ghost" id="ampUp" type="button" title="Plus fort">＋</button>
+  </section>
+
+  <form id="searchForm" autocomplete="off">
+    <input type="search" id="q" placeholder="Chanson, artiste… (ex. Кино Группа крови)" enterkeyhint="search">
+    <button type="submit" id="searchBtn">Chercher</button>
+  </form>
+  <ul id="suggest" hidden></ul>
+  <div class="hint">Une vidéo « караоке » ou « минус » passe telle quelle. Pour un clip original, la voix est retirée et les paroles s'affichent avec la phonétique.</div>
+  <label class="toggle"><input type="checkbox" id="keepVoice"> Garder la voix d'origine (pas de traitement)</label>
+  <ul id="results"></ul>
+
+  <h2>File d'attente</h2>
+  <ul id="queue"><li class="empty">Personne pour l'instant. Lance-toi !</li></ul>
+</main>
+
+<dialog id="nameDlg">
+  <form method="dialog" id="nameForm">
+    <h3 style="margin:0 0 6px">Ton prénom ?</h3>
+    <p>Il s'affichera sur la TV quand ce sera ton tour.</p>
+    <input type="text" id="nameInput" maxlength="24" required autocomplete="nickname">
+    <button style="margin-top:12px">C'est parti</button>
+  </form>
+</dialog>
+<div id="toast"></div>
+
+<script>
+// Toute erreur JavaScript s'affiche en haut de la page : sur un téléphone, c'est le seul moyen de la voir.
+window.addEventListener("error", (e) => {
+  const b = document.getElementById("banner");
+  if (b) { b.hidden = false; b.className = "banner err"; b.textContent = "Erreur de la page : " + (e.message || e) + " — recharge la page."; }
+});
+if (!Element.prototype.replaceChildren) {  // Safari < 14
+  Element.prototype.replaceChildren = function () { while (this.firstChild) this.removeChild(this.firstChild); this.append.apply(this, arguments); };
+}
+(() => {
+  const code = location.pathname.replace(/^\/+|\/+$/g, "").toUpperCase();
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  $("code").textContent = code;
+  const MAX_DURATION = 12 * 60;  // même limite que l'appli sur le PC
+
+  let uid = localStorage.getItem("karaoke.uid");
+  if (!uid) { uid = crypto.getRandomValues(new Uint32Array(2)).join("-"); localStorage.setItem("karaoke.uid", uid); }
+  let name = localStorage.getItem("karaoke.name") || "";
+
+  let ws = null, everOpened = false, failures = 0, hostOnline = false;
+
+  function banner(text, err) { const b = $("banner"); b.hidden = !text; b.textContent = text || ""; b.className = "banner" + (err ? " err" : ""); }
+  function dot(state) { $("dot").className = "dot " + (state || ""); }
+  let toastTimer;
+  function toast(text) { const t = $("toast"); t.textContent = text; t.classList.add("show"); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 2500); }
+  function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); else toast("Pas connecté, nouvel essai…"); }
+  function fmtDur(s) { if (!s) return ""; s = Math.round(s); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
+
+  // Messages persistants : une erreur reste jusqu'à ce qu'on la ferme, une confirmation s'efface seule.
+  function notice(text, level, key) {
+    const box = $("notices");
+    if (key) for (const n of box.querySelectorAll(`[data-key="${key}"]`)) n.remove();
+    const n = el("div", "notice " + level); if (key) n.dataset.key = key;
+    const close = el("button", null, "✕"); close.type = "button"; close.onclick = () => n.remove();
+    n.append(el("span", null, text), close);
+    box.prepend(n);
+    while (box.children.length > 3) box.lastChild.remove();
+    if (level === "ok") setTimeout(() => n.remove(), 8000);
+    return n;
+  }
+  function clearNotice(key) { for (const n of $("notices").querySelectorAll(`[data-key="${key}"]`)) n.remove(); }
+
+  // Ajout en attente de réponse : sans nouvelles au bout de 12 s, on le dit au lieu de laisser croire que ça marche.
+  // Un téléphone mis en veille garde souvent une connexion morte qui se croit ouverte : sans réponse
+  // au bout de 5 s, on reconnecte et on renvoie l'ajout ; on n'abandonne qu'au bout de 20 s.
+  let pendingAdd = null, pendingTimer = null, retryTimer = null;
+  function sendAdd(msg, button) {
+    pendingAdd = { msg, button };
+    notice(`Envoi de « ${msg.title} »…`, "wait", "add");
+    send(msg);
+    clearTimeout(pendingTimer); clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => {
+      if (!pendingAdd) return;
+      notice(`Reconnexion pour envoyer « ${msg.title} »…`, "wait", "add");
+      reconnectNow();  // l'ajout repart à l'ouverture (voir onopen)
+    }, 5000);
+    pendingTimer = setTimeout(() => {
+      if (!pendingAdd) return;
+      notice("Pas de réponse de la TV. Vérifie que l'appli karaoké tourne sur le PC, puis réessaie.", "error", "add");
+      resetButton(pendingAdd.button, "＋");
+      pendingAdd = null;
+    }, 20000);
+  }
+  function resetButton(b, label) { if (b) { b.disabled = label === "✓"; b.textContent = label; } }
+  function settleAdd(ok) {
+    clearTimeout(pendingTimer); clearTimeout(retryTimer);
+    if (pendingAdd) resetButton(pendingAdd.button, ok ? "✓" : "＋");
+    pendingAdd = null;
+  }
+  function reconnectNow() {
+    if (ws) { ws.onclose = null; try { ws.close(); } catch (e) {} }
+    failures = 0; connect();
+  }
+  // Au retour sur la page (écran rallumé, onglet repris), on vérifie que la connexion répond vraiment.
+  let lastHeard = Date.now();
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    if (!ws || ws.readyState !== 1) { reconnectNow(); return; }
+    const asked = Date.now();
+    if (name) send({ t: "hello", name, uid });  // l'appli répond par l'état
+    setTimeout(() => { if (lastHeard < asked) reconnectNow(); }, 3000);
+  });
+
+  // <dialog> n'existe pas sur les vieux Safari (iOS < 15.4) : repli sur prompt().
+  function askName() {
+    const dlg = $("nameDlg");
+    if (typeof dlg.showModal === "function") { $("nameInput").value = name; dlg.showModal(); return; }
+    const v = (window.prompt("Ton prénom ? (affiché sur la TV)", name) || "").trim().slice(0, 24);
+    if (!v) { if (pendingAdd) { resetButton(pendingAdd.button, "＋"); pendingAdd = null; } return; }
+    $("nameInput").value = v;
+    $("nameForm").dispatchEvent(new Event("submit"));
+  }
+  $("nameForm").addEventListener("submit", () => {
+    name = $("nameInput").value.trim().slice(0, 24) || "Anonyme";
+    localStorage.setItem("karaoke.name", name);
+    $("whoami").textContent = name;
+    send({ t: "hello", name, uid });
+    if (pendingAdd) setTimeout(() => pendingAdd && send(pendingAdd.msg), 300);  // l'ajout qui attendait le prénom
+  });
+  $("whoami").addEventListener("click", askName);
+  $("whoami").textContent = name || "?";
+
+  function connect() {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    ws = new WebSocket(`${proto}//${location.host}/ws/room/${encodeURIComponent(code)}`);
+    ws.onopen = () => {
+      everOpened = true; failures = 0; hostOnline = true; dot("ok"); banner("");
+      if (name) {
+        send({ t: "hello", name, uid });
+        if (pendingAdd) setTimeout(() => pendingAdd && send(pendingAdd.msg), 300);
+      } else askName();
+    };
+    ws.onmessage = (ev) => { lastHeard = Date.now(); let m; try { m = JSON.parse(ev.data); } catch (e) { return; } handle(m); };
+    ws.onclose = () => {
+      dot("err"); failures++;
+      if (!everOpened && failures >= 3) { banner(`Salle « ${code} » introuvable. Vérifie le code affiché sur la TV.`, true); return; }
+      banner("Connexion perdue, reconnexion…", true);
+      setTimeout(connect, Math.min(10000, 1000 * failures));
+    };
+  }
+
+  function handle(m) {
+    switch (m.t) {
+      case "host_offline":
+        hostOnline = false; dot("err"); banner("La TV n'est pas connectée pour l'instant. Patiente, ça revient tout seul.", true); break;
+      case "state":
+        if (!hostOnline) { hostOnline = true; dot("ok"); banner(""); }
+        renderState(m); break;
+      case "results":
+        // résultats d'une recherche remplacée depuis (suggestion choisie pendant qu'une autre cherchait)
+        if (typeof m.q === "string" && lastSearch && m.q.trim() !== lastSearch.slice(0, 100).trim()) break;
+        shownHint = searchHint;
+        renderResults(m.items || []); break;
+      case "suggestions": renderSuggest(m); break;
+      case "amp": renderAmp(m.amp); if (m.note) toast(m.note); break;
+      case "toast": toast(m.text || ""); if (pendingAdd) { settleAdd(false); clearNotice("add"); } break;
+      case "notice":
+        settleAdd(m.level !== "error");
+        notice(m.text || "", m.level === "error" ? "error" : "ok", "add"); break;
+      case "who":
+        if (name) send({ t: "hello", name, uid }); else askName();  // un ajout en attente repart tout seul à 5 s
+        break;
+    }
+  }
+
+  function renderState(s) {
+    const now = s.now;
+    $("now").hidden = !now;
+    if (now) { $("nowTitle").textContent = now.title || ""; $("nowBy").textContent = now.by ? "🎤 " + now.by : ""; }
+    renderAmp(s.amp);
+    renderMine(s);
+    const q = $("queue"); q.replaceChildren();
+    const items = s.queue || [];
+    if (!items.length) { q.append(el("li", "empty", "Personne pour l'instant. Lance-toi !")); return; }
+    items.forEach((it, i) => {
+      const li = el("li", "item");
+      li.append(el("div", "pos", String(i + 1)));
+      const meta = el("div", "meta");
+      meta.append(el("div", "t", it.title || ""), el("div", "s", "🎤 " + (it.by || "?")));
+      li.append(meta);
+      const labels = { preparing: it.step || "préparation", ready: it.mode === "kara" ? "prête · sans voix" : "prête", error: "erreur" };
+      if (it.status) li.append(el("span", "status " + it.status, labels[it.status] || it.status));
+      if (it.uid === uid) {
+        const b = el("button", "ghost small", "Retirer"); b.type = "button";
+        b.onclick = () => send({ t: "remove", qid: it.qid });
+        li.append(b);
+      }
+      q.append(li);
+    });
+  }
+
+  // Ce qui concerne la personne qui tient le téléphone, en haut de page : où en est chacune de ses chansons.
+  function renderMine(s) {
+    const list = $("mineList"); list.replaceChildren();
+    const rows = [];
+    if (s.now && s.now.uid === uid) rows.push(["🎤", s.now.title, "c'est ton tour !"]);
+    const now = Date.now();
+    (s.queue || []).forEach((it, i) => {
+      if (it.uid !== uid) return;
+      const deadline = it.eta_in != null ? now + it.eta_in * 1000 : null;
+      rows.push([String(i + 1), it.title, it, i, deadline]);
+    });
+    $("mine").hidden = !rows.length;
+    mineRows = [];
+    for (const [pos, title, it, i, deadline] of rows) {
+      const r = el("div", "row");
+      const st = el("span", "status");
+      r.append(el("span", "pos", pos), el("span", "t", title || ""), st);
+      list.append(r);
+      mineRows.push({ st, it, i, deadline });
+    }
+    $("line").textContent = s.line || "";
+    $("line").hidden = !s.line;
+    tickMine();
+  }
+  // Compte à rebours local, rafraîchi chaque seconde sans attendre un nouvel état.
+  let mineRows = [];
+  function tickMine() {
+    for (const { st, it, i, deadline } of mineRows) {
+      if (typeof it === "string") { st.textContent = it; continue; }
+      let txt;
+      if (it.status === "ready") txt = i === 0 ? "prête, c'est la prochaine" : `prête, ${i} avant toi`;
+      else if (it.status === "error") txt = "indisponible";
+      else {
+        txt = it.step || "préparation";
+        if (deadline) {
+          const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
+          txt += left > 0 ? ` · encore ~${left >= 60 ? Math.ceil(left / 60) + " min" : left + " s"}` : " · presque fini";
+        }
+      }
+      st.textContent = txt;
+    }
+  }
+  setInterval(tickMine, 1000);
+
+  function renderResults(items) {
+    const ul = $("results"); ul.replaceChildren();
+    $("searchBtn").disabled = false;
+    if (!items.length) { ul.append(el("li", "empty", "Aucun résultat.")); return; }
+    for (const it of items) {
+      const li = el("li", "item");
+      const img = el("img"); img.loading = "lazy"; img.alt = ""; if (it.thumb) img.src = it.thumb;
+      const meta = el("div", "meta");
+      const sub = el("div", "s", [it.channel, fmtDur(it.duration)].filter(Boolean).join(" · "));
+      meta.append(el("div", "t", it.title || ""), sub);
+      if (it.cached) { const bd = el("span", "badge", "✓ disponible"); bd.title = "Déjà sur le PC : démarre sans téléchargement"; sub.prepend(bd, " "); }
+      else if (it.blocked) {
+        // YouTube refuse les téléchargements en ce moment et cette vidéo interdit la lecture directe
+        li.classList.add("toolong");
+        sub.prepend(el("span", "badge long", "YouTube bloqué"), " ");
+        const x = el("button", "small ghost", "✕"); x.type = "button";
+        x.onclick = () => notice(`« ${it.title} » : YouTube bloque les téléchargements pour l'instant. Prends un résultat marqué « ✓ disponible », « Rutube » ou « voix d'origine ».`, "error", "add");
+        li.append(img, meta, x); ul.append(li); continue;
+      }
+      else if (it.direct) { const bd = el("span", "badge warn", "voix d'origine"); bd.title = "YouTube bloque les téléchargements : lecture directe, sans retrait de la voix"; sub.prepend(bd, " "); }
+      else if (it.src === "rutube") sub.prepend(el("span", "badge src", "Rutube"), " ");
+      const b = el("button", "small", "＋"); b.type = "button"; b.title = "Ajouter à la file";
+      if (it.duration && it.duration > MAX_DURATION) {
+        // L'appli refuse au-delà de 12 min (dessin animé entier, film, compilation) : le dire avant le clic.
+        li.classList.add("toolong");
+        const bd = el("span", "badge long", "trop longue"); sub.prepend(bd, " ");
+        b.textContent = "✕"; b.className = "small ghost";
+        b.onclick = () => notice(`« ${it.title} » dure ${fmtDur(it.duration)} : 12 min maximum. Cherche la chanson seule, par exemple en ajoutant son titre.`, "error", "add");
+        li.append(img, meta, b); ul.append(li); continue;
+      }
+      b.onclick = () => {
+        const msg = { t: "add", id: it.id, title: it.title, channel: it.channel, duration: it.duration, keep_voice: $("keepVoice").checked };
+        if (shownHint) { msg.artist = shownHint.artist; msg.track = shownHint.track; }  // chanson choisie dans l'aide à la saisie
+        b.disabled = true; b.textContent = "…";
+        if (!name) { pendingAdd = { msg, button: b }; askName(); return; }
+        sendAdd(msg, b);
+      };
+      li.append(img, meta, b);
+      ul.append(li);
+    }
+  }
+
+  // ---------- recherche, et aide à la saisie ----------
+  // Pendant la frappe, l'appli propose des « artiste — titre » (annuaire public de Deezer). En choisir un lance
+  // la recherche de vidéos avec un titre propre ; l'ajout qui suit emporte ces noms, et la recherche des
+  // paroles part du bon artiste et du bon titre plutôt que du titre de la vidéo.
+  let sugTimer = null, sugAsked = "", lastSearch = "", searchHint = null, shownHint = null;
+  function hideSuggest() { clearTimeout(sugTimer); sugAsked = ""; $("suggest").hidden = true; $("suggest").replaceChildren(); }
+  function doSearch(hint) {
+    const q = $("q").value.trim();
+    if (!q) return;
+    hideSuggest();
+    lastSearch = q; searchHint = hint || null;
+    $("searchBtn").disabled = true;
+    $("results").replaceChildren(el("li", "empty", "Recherche…"));
+    send({ t: "search", q });
+    setTimeout(() => { $("searchBtn").disabled = false; }, 8000);
+  }
+  $("searchForm").addEventListener("submit", (e) => { e.preventDefault(); doSearch(null); });
+  $("q").addEventListener("input", () => {
+    clearTimeout(sugTimer);
+    const q = $("q").value.trim().slice(0, 60).trim();
+    if (q.length < 3) { hideSuggest(); return; }
+    // une demande après 0,5 s sans frappe : le relais n'accepte que 2 messages par seconde et par téléphone
+    sugTimer = setTimeout(() => {
+      if (!ws || ws.readyState !== 1 || !hostOnline) return;
+      sugAsked = q;
+      ws.send(JSON.stringify({ t: "suggest", q }));
+    }, 500);
+  });
+  function renderSuggest(m) {
+    if (!sugAsked || m.q !== sugAsked) return;  // la saisie a continué, ou la recherche est déjà partie
+    const ul = $("suggest"); ul.replaceChildren();
+    for (const it of (m.items || [])) {
+      if (!it || !it.title || !it.artist) continue;
+      const li = el("li");
+      const img = el("img"); img.alt = ""; img.loading = "lazy"; if (it.cover) img.src = it.cover;
+      const meta = el("div", "meta");
+      meta.append(el("div", "t", it.title), el("div", "s", it.artist));
+      li.append(img, meta, el("span", "d", fmtDur(it.duration)));
+      li.onclick = () => { $("q").value = `${it.artist} ${it.title}`; $("q").blur(); doSearch({ artist: it.artist, track: it.title }); };
+      ul.append(li);
+    }
+    ul.hidden = !ul.children.length;
+  }
+
+  // ---------- volume de l'ampli ----------
+  // L'appli envoie l'état de l'ampli de la maison quand elle y est reliée : nom, volume (0 à 100), silence,
+  // plafond (`max`, que les téléphones ne dépassent pas) et, s'il joue sa propre musique, le morceau.
+  function renderAmp(a) {
+    $("amp").hidden = !a;
+    if (!a) return;
+    $("amp").classList.toggle("muted", !!a.mute);
+    $("ampName").textContent = (a.mute ? "🔇 " : "🔊 ") + (a.name || "Ampli") + " · " + (a.mute ? "muet" : "volume " + a.level)
+      + (a.song ? " · ♪ " + a.song : "");
+    $("ampFill").style.width = Math.round(100 * Math.min(1, a.level / Math.max(a.max || 100, a.level, 1))) + "%";
+    $("ampUp").disabled = a.level >= a.max;
+    $("ampMute").textContent = a.mute ? "🔊" : "🔇";
+  }
+  let ampAt = 0;
+  function ampDo(what) {
+    if (Date.now() - ampAt < 300) return;  // l'appli n'en prend pas plus de quatre par seconde
+    ampAt = Date.now();
+    if (!name) { askName(); return; }
+    send({ t: "amp", do: what });
+  }
+  $("ampUp").addEventListener("click", () => ampDo("up"));
+  $("ampDown").addEventListener("click", () => ampDo("down"));
+  $("ampMute").addEventListener("click", () => ampDo("mute"));
+  $("skip").addEventListener("click", () => send({ t: "skip" }));
+
+  if (!/^[A-Z]{4}$/.test(code)) banner("Code de salle invalide.", true); else connect();
+})();
+</script>
+</body>
+</html>

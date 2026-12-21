@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#14101f">
+<title>Karaoké</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #14101f; color: #f3eefc;
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { min-height: 100%; display: grid; place-content: center; text-align: center; padding: 24px; box-sizing: border-box; }
+  h1 { font-size: 40px; margin: 0 0 8px; } h1 span { color: #ff4f8b; }
+  p { color: #a99fc2; margin: 0 0 24px; }
+  form { display: flex; gap: 8px; justify-content: center; }
+  input { width: 7em; padding: 12px; font-size: 24px; text-align: center; letter-spacing: 6px; text-transform: uppercase;
+    color: #f3eefc; background: #1f1930; border: 1px solid #3a3157; border-radius: 12px; outline: none; }
+  input:focus { border-color: #ff4f8b; }
+  button { padding: 12px 18px; font-size: 18px; font-weight: 600; color: #fff; background: #ff4f8b; border: 0; border-radius: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Karao<span>ké</span></h1>
+  <p>Entre le code affiché sur la TV, ou scanne son QR code.</p>
+  <form onsubmit="event.preventDefault(); const c = this.c.value.trim().toUpperCase(); if (/^[A-Z]{4}$/.test(c)) location.href = '/' + c;">
+    <input name="c" maxlength="4" autocomplete="off" autocapitalize="characters" placeholder="ABCD" required>
+    <button>Entrer</button>
+  </form>
+</main>
+</body>
+</html>

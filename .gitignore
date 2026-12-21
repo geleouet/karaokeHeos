@@ -1,1 +1,18 @@
+# ancien projet Java (branche main)
 /target/
+
+# secrets et réglages propres à ce poste
+host-token.txt
+yt-cookies.*
+sans-tri-llm.txt
+voxtral.txt
+calcul-temps.txt
+
+# gros fichiers et données d'exécution
+__pycache__/
+cache/
+models/
+sauvegardes/
+.venv/
+tv-orsay/sync.log
+tv-orsay/live/*.mp4

@@ -1,0 +1,13 @@
+# Réglages du calcul, relus à chaque chanson : pas besoin de relancer l'appli.
+# Sans ce fichier : 8 fils, recouvrement 0.25, une tranche à la fois, niveau sonore -16.
+# Chaque retrait de voix ajoute sa durée à calcul-temps.txt, à côté de ce fichier.
+#
+# Mesuré le 21/12/2026 sur les chansons de la soirée (secondes de calcul par seconde de musique) :
+#   8 fils, recouvrement 0.25 (réglage d'origine) ......... 0,85 à 0,90
+#   16 fils, recouvrement 0.1 .............................. 0,68 à 0,75
+#   16 fils, recouvrement 0.1, 2 ouvriers .................. 0,55 à 0,60
+#   16 fils, recouvrement 0.1, 4 ouvriers .................. 0,45 (une mesure ; pointe de mémoire 3,7 Go)
+fils = 16            # fils d'exécution (ce processeur en a 16)
+recouvrement = 0.1   # recouvrement entre les tranches de Demucs
+ouvriers = 4         # tranches calculées en même temps (0 : une seule) ; au-delà de 4, regarder la mémoire libre
+niveau = -16         # niveau sonore commun des chansons, en LUFS (0 : pas de mise à niveau)

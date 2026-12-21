@@ -1,0 +1,44 @@
+[Unit]
+Description=Karaoké : relais WebSocket entre les téléphones et le PC de la TV
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/karaoke-relay
+EnvironmentFile=/etc/karaoke-relay/relay.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -I /opt/karaoke-relay/relay.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=10
+MemoryHigh=96M
+MemoryMax=160M
+MemorySwapMax=0
+CPUQuota=30%
+TasksMax=32
+LimitNOFILE=1024
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+ReadOnlyPaths=/opt/karaoke-relay
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

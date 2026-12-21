@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<widget>
+	<ThumbIcon>icon/icon_106.png</ThumbIcon>
+	<BigThumbIcon>icon/icon_115.png</BigThumbIcon>
+	<ListIcon>icon/icon_85.png</ListIcon>
+	<BigListIcon>icon/icon_95.png</BigListIcon>
+	<type>user</type>
+	<cpname>Karaoke</cpname>
+	<ver>0.100</ver>
+	<mgrver>1.000</mgrver>
+	<fullwidget>y</fullwidget>
+	<srcctl>y</srcctl>
+	<ticker>n</ticker>
+	<childlock>n</childlock>
+	<audiomute>y</audiomute>
+	<videomute>y</videomute>
+	<dcont>y</dcont>
+	<widgetname>Karaoke</widgetname>
+	<description>Ecran karaoke</description>
+	<width>1280</width>
+	<height>720</height>
+	<author>
+		<name>perso</name>
+		<email></email>
+		<link></link>
+		<organization></organization>
+	</author>
+</widget>

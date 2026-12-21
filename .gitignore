@@ -6,6 +6,9 @@ host-token.txt
 yt-cookies.*
 sans-tri-llm.txt
 voxtral.txt
+voxtral-token.txt
+ampli-max.txt
+sans-ampli.txt
 calcul-temps.txt
 
 # gros fichiers et données d'exécution

@@ -1,0 +1,92 @@
+# Essais de l'appli
+
+Des bancs d'essai à rejouer après chaque changement : chacun charge le code de `app/`, le fait travailler sur
+des données fabriquées sur place et dit ce qui tient et ce qui casse. Rien n'y dépend d'une soirée en cours :
+ni l'appli en service, ni son cache, ni sa salle ne sont touchés.
+
+## Lancer
+
+Avec le Python de l'environnement de l'appli (celui qui a `numpy` et `aiohttp`), depuis la racine du dépôt :
+
+```
+python essais/tout.py                        les essais rapides : hors ligne, deux à trois minutes en tout
+python essais/tout.py niveau paroles         ceux-là seulement, quelle que soit leur classe
+python essais/tout.py --sauf mots,tri        la classe, moins ceux-là
+python essais/tout.py --classe navigateur    une autre classe (plusieurs : rapide,navigateur ; toutes : tout)
+python essais/tout.py --liste                ce qui existe, avec la classe et le résumé de chaque essai
+python essais/tout.py --bavard niveau        la sortie complète de l'essai, au fil de l'eau
+python essais/tout.py calcul_reel -- --annulation    ce qui suit « -- » est passé à l'essai
+```
+
+Une ligne par essai : son nom, `ok`, `ÉCHEC` ou `sauté`, sa durée, et les vérifications manquées s'il y en a.
+Code de sortie : 0 si tout passe, 1 sinon ; un essai sauté (outil absent, serveur non déclaré) n'est pas un
+échec. Un essai se lance aussi seul : `python -I -X utf8 essais/essai_niveau.py` (0 : conforme, 1 : échec,
+77 : sauté).
+
+| Variable | Effet |
+|---|---|
+| `KARAOKE_APP` | le dossier de l'appli à essayer (aussi `--app`) ; par défaut `app/` du dépôt |
+| `KARAOKE_ESSAI_JOURNAL=1` | le journal de l'appli s'affiche pendant l'essai |
+| `KARAOKE_ESSAI_GARDER=1` | le dossier de travail reste après l'essai (aussi `--garder`) ; il reste toujours après un échec |
+| `KARAOKE_CHROME` | où est Chrome, pour la classe `navigateur`, s'il n'est pas à sa place habituelle |
+| `KARAOKE_CALCUL` | l'adresse du serveur de calcul, pour la classe `reseau`, à défaut de `voxtral.txt` |
+
+## Classes
+
+| Classe | Ce que c'est | Quand |
+|---|---|---|
+| `rapide` | hors ligne, calcul léger (ffmpeg sur quelques secondes de son), moins d'une minute par essai | à chaque changement : c'est la suite par défaut |
+| `navigateur` | la page écran dans un Chrome sans fenêtre, muet et sans réseau | quand `tv.html` ou ce que l'appli lui envoie a changé |
+| `reseau` | le vrai serveur de calcul | sur demande, serveur allumé et libre |
+| `materiel` | un vrai appareil de la maison (ampli, TV) | aucun essai de cette classe pour l'instant |
+| `lourd` | Demucs ou le modèle d'alignement sur ce poste | aucun essai de cette classe pour l'instant ; `calcul_reel -- --local` lance Demucs sur 20 s de son |
+
+## Ce que chaque essai vérifie
+
+| Essai | Classe | Vérifie | Durée |
+|---|---|---|---|
+| `import` | rapide | l'appli se charge sans rien toucher (cache vide, aucun réglage), ne sert à l'écran que les fichiers d'une chanson, tire son code de salle et trouve ses paquets | 2 s |
+| `reglages` | rapide | `calcul.txt` se lit, se borne et arrive jusqu'à Demucs (faux modèle : aucun calcul) | 3 s |
+| `tri` | rapide | l'ordre des résultats de recherche : rangs de Rutube, fusion avec YouTube, jumeaux, hors sujet, verdict de Gemini, ses pannes et son arrêt | 2 s |
+| `paroles` | rapide | lecture des fiches, translittération, activité et reprises de la voix, calage ligne à ligne, choix d'une fiche parmi celles de LRCLIB | 1 s |
+| `mots` | rapide | l'alignement mot à mot à partir d'une « écoute » fabriquée : lignes recalées, autre version, texte seul, texte étranger ; et l'affineur, qui passe la file puis le cache | 3 s |
+| `niveau` | rapide | le niveau sonore commun : chanson remontée sans perdre le calage des fichiers entre eux, fichiers tenus par un lecteur, file et reprise après un arrêt, voix gardée pour l'alignement, mise à niveau refaite depuis les sauvegardes | 35 s |
+| `preparation` | rapide | la préparation d'une chanson par les vrais `downloader` et `separator` : étapes et attentes annoncées, fichiers, niveau, paroles calées ; serveur de calcul qui refuse, Demucs qui échoue, calage douteux, chanson gardée avec sa voix | 20 s |
+| `etat_ecran` | rapide | l'état envoyé aux écrans et aux téléphones (fichier de départ, niveaux de voix, lignes d'état), la file enregistrée puis reprise | 1 s |
+| `ecrans` | rapide | un seul écran a la main quand l'appli de la TV et Chrome sont branchés tous les deux (faux écrans) : lui seul fait avancer la file, attente du retour de la TV, redémarrages de l'appli, lecture directe | 10 s |
+| `serveur_calcul` | rapide | le retrait de la voix confié au serveur de calcul, contre un faux serveur : cas normal, son au-delà de la pleine échelle, serveur occupé, échecs (serveur laissé de côté), jeton, serveur éteint | 30 s |
+| `ampli` | rapide | l'ampli HEOS vu par `heos.py`, contre un faux ampli : liaison, volume, morceau et position, liaison perdue puis reprise, ampli qui ne répond plus | 30 s |
+| `page` | navigateur | `tv.html` dans un vrai Chrome branché sur le vrai serveur de l'appli : veille, reconnexion, rechargement, une chanson (feuille de paroles, balayage mot à mot, décompte, phonétique, niveau de voix, fin), le mode écoute et son horloge | 1 min |
+| `calcul_reel` | reseau | le vrai serveur de calcul : retrait de la voix d'un son, préparation d'une chanson entière, abandon (`--annulation`), même résultat que ce poste (`--local`, lourd) | selon le serveur |
+
+D'autres essais peuvent s'y ajouter : `python essais/tout.py --liste` donne la liste à jour.
+
+## Ce que les essais ne touchent pas
+
+- **Le code essayé** est celui de `KARAOKE_APP`, sinon `app/` du dépôt.
+- **Les fichiers** : chaque essai a son dossier de travail, `essais/tmp/travail/<essai>-<heure>-<pid>/`, effacé
+  s'il passe. Tous les chemins que l'appli calcule en se chargeant (cache, `calcul.txt`, `voxtral.txt`, jetons,
+  file d'attente) sont détournés vers lui avant tout usage : le vrai cache n'est ni lu ni écrit.
+- **Le réseau** est coupé : toute connexion vers autre chose que ce poste est refusée et comptée comme un
+  échec. La classe `reseau` le rouvre vers le seul serveur qu'elle essaie.
+- **La salle** est `ZZZZ`, le relais une adresse de ce poste où personne n'écoute, les serveurs d'essai
+  prennent les ports 8790 à 8799.
+- **Les chansons** sont fabriquées (notes tenues, mire animée) et les paroles inventées : aucun morceau, aucune
+  parole dans le dépôt. Un essai qui veut un vrai morceau le prend en argument (`calcul_reel -- --clip`).
+
+## Ce qui n'est pas couvert
+
+- Ce qui s'entend : la qualité du retrait de la voix, du mélange, du niveau sonore à l'oreille.
+- La vraie TV et son appli, le vrai ampli (seulement un faux, qui parle comme lui).
+- YouTube, Rutube, Deezer, LRCLIB et Gemini eux-mêmes : leurs réponses sont simulées. Un changement de leur
+  côté ne se voit pas ici.
+- Demucs et le modèle d'alignement eux-mêmes : remplacés par des bouchons, sauf `calcul_reel -- --local`.
+- Le relais et la page des téléphones.
+- Les vraies chansons : durées longues, paroles réelles, clips remontés.
+
+## Écrire un essai
+
+Un fichier `essai_<nom>.py` qui commence par les quatre lignes données en tête de `_commun.py`, porte une ligne
+`CLASSE = "rapide"` et une documentation dont la première ligne dit ce qu'il vérifie ; il prend le code de
+l'appli par `c.appli("karaoke")`, compte ses vérifications par `c.verifier(...)` et finit par `c.bilan()`.
+`_commun.py` fournit le dossier de travail, les ports, les sons et les clips fabriqués.

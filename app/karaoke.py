@@ -11,12 +11,19 @@
 - tient la file d'attente, l'enregistre (un redémarrage ne la perd pas) et dit à l'écran TV quoi jouer ;
 - propose des « artiste — titre » pendant la saisie sur le téléphone (annuaire public de Deezer, deezer.py) ;
 - se relie à l'ampli HEOS de la maison (heos.py) : les téléphones règlent son volume, et quand le karaoké ne
-  joue rien, les écrans affichent les paroles du morceau que l'ampli joue (« mode écoute »).
+  joue rien, les écrans affichent les paroles du morceau que l'ampli joue (« mode écoute ») ;
+- prépare à l'avance une liste de chansons donnée sur http://127.0.0.1:8765/preparer (titres tapés, ou
+  playlist publique de Deezer), quand aucune chanson de la soirée n'attend : elles démarreront sans attente.
 
-Messages des téléphones (via le relais) : hello, search, add (keep_voice, artist et track facultatifs), remove,
-skip, suggest (aide à la saisie), amp (volume de l'ampli : do = up, down ou mute).
-Messages vers les téléphones : state (dont amp), results, suggestions, amp, toast, notice, who.
-Messages vers les écrans : state (dont listen, le mode écoute), lyrics, listen (position de l'ampli), toast.
+Messages des téléphones (via le relais) : hello, search, add (keep_voice, artist, track et `for`, le prénom de
+qui chantera, facultatifs), remove, skip, suggest (aide à la saisie), amp (volume de l'ampli : do = up, down ou
+mute), catalog (les chansons du cache prêtes sans attente), ctl (réglage de la chanson en cours : do = pause,
+voice ou lyrics, dir = 1 ou -1).
+Messages vers les téléphones : state (dont amp ; screen : l'écran qui a la main, « tv », « pc », « attente » ou
+null ; ready : nombre de chansons prêtes sans attente ; ctl : l'écran sait-il appliquer les réglages), results,
+suggestions, catalog, amp, toast, notice, who.
+Messages vers les écrans : state (dont listen, le mode écoute), lyrics, listen (position de l'ampli), toast,
+ctl (réglage demandé par un téléphone, avec `by`, à l'écran qui s'est annoncé avec ctl=1).
 Messages des écrans : ended, error, skip (avec le numéro `qid` de la chanson).
 Un seul écran a la main quand plusieurs sont branchés (Party.pick_screen : l'appli de la TV d'abord) : les
 autres reçoivent un état sans chanson, avec `standby`, et leurs messages ne comptent pas.
@@ -54,6 +61,11 @@ STATIC = APP_DIR / "static"
 CACHE = APP_DIR.parent / "cache"
 TOKEN_FILE = APP_DIR.parent / "host-token.txt"
 RELAY = "karaoke.egaetan.me"
+# Journal de l'appli : un fichier par jour dans karaoke\journal, en plus de la fenêtre de lancement. Sans lui,
+# rien ne restait d'une soirée ou d'un plantage (le 2026-12-21 : impossible de dire à quelle heure, ni comment,
+# l'appli de la TV s'était débranchée). plantage.log reçoit la pile d'un arrêt brutal de Python.
+LOG_DIR = APP_DIR.parent / "journal"
+LOG_KEEP = 30   # jours de journal gardés
 
 # Format que le décodeur de la TV lit sans faiblir. Un clip en 1350x1080 s'y est figé (image arrêtée,
 # son et horloge continuant jusqu'au bout) alors qu'un 960x720 passait : taille standard, débit plafonné.
@@ -62,6 +74,13 @@ MEDIA_NAME = re.compile(r"^[A-Za-z0-9_-]{11}((\.kara|\.v\d\d)?\.(mp4|m4a)|\.voic
 MID_PCT = round(processing.MID_VOICE * 100)  # {id}.v35.mp4 : le clip avec la voix à 35 %
 MEDIA_TYPES = {".mp4": "video/mp4", ".m4a": "audio/mp4", ".jpg": "image/jpeg"}
 SAVED =("qid", "id", "title", "mode", "duration", "by", "uid", "status", "stage", "step", "info", "lyrics", "hint")
+# Liste de préparation (page /preparer, voir Party.prep_next) : ce qui est gardé de chaque chanson, combien elle
+# en porte au plus, et les égards pour YouTube, qui bloque les rafales de téléchargements (précautions, pas des
+# seuils mesurés) : PREP_YT_GAP secondes au moins entre deux téléchargements YouTube de la liste, PREP_RETRY
+# avant de retenter une chanson qu'il vient de refuser.
+PREP_SAVED = ("pid", "id", "title", "mode", "duration", "hint", "status", "step", "took")
+PREP_MAX, PREP_YT_GAP, PREP_RETRY = 200, 45.0, 180.0
+POLL = 5.0   # secondes entre deux coups d'œil d'une tâche de fond qui attend son tour (idle, refiner)
 DEMUCS_THREADS = max(2, (os.cpu_count() or 4) // 2)  # garder de la marge pour la vidéo en cours
 ROOM_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ"  # sans I ni O, trop proches de 1 et 0
 # Plusieurs écrans peuvent être branchés (appli de la TV, Chrome du PC resté ouvert) : un seul a la main, voir
@@ -82,6 +101,101 @@ COVER_URL = re.compile(r"^https?://[^\s\"'<>\\]{4,300}$")
 
 def text(v, limit: int) -> str:
     return v.strip()[:limit] if isinstance(v, str) else ""
+
+
+class DailyLog(logging.Handler):
+    """Le journal dans `folder`, un fichier karaoke-AAAA-MM-JJ.log par jour, ouvert en ajout et jamais renommé :
+    sous Windows un fichier ouvert ne se renomme pas, et les journaux à rotation de `logging` échouent dès qu'un
+    deuxième processus (un essai, une appli relancée trop tôt) écrit dans le même. Chaque ligne est écrite tout
+    de suite : un arrêt brutal ne perd rien. Les fichiers au-delà de `keep` jours sont supprimés."""
+
+    def __init__(self, folder: Path, keep: int = LOG_KEEP):
+        super().__init__()
+        self.folder, self.keep, self.day, self.stream = folder, keep, None, None
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            day = time.strftime("%Y-%m-%d", time.localtime(record.created))
+            if day != self.day or self.stream is None:
+                self.open(day)
+            self.stream.write(self.format(record) + "\n")
+            self.stream.flush()
+        except Exception:
+            self.handleError(record)
+
+    def open(self, day: str) -> None:
+        if self.stream is not None:
+            self.stream.close()
+            self.stream = None
+        self.folder.mkdir(exist_ok=True)
+        self.stream = (self.folder / f"karaoke-{day}.log").open("a", encoding="utf-8")
+        self.day = day
+        for old in sorted(self.folder.glob("karaoke-????-??-??.log"))[:-self.keep]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+
+    def close(self) -> None:
+        try:
+            if self.stream is not None:
+                self.stream.close()
+                self.stream = None
+        finally:
+            super().close()
+
+
+_crash_file = None   # gardé ouvert : faulthandler y écrit au moment d'un arrêt brutal
+
+
+def setup_logging(folder: Path | None = LOG_DIR) -> None:
+    """Le journal : la fenêtre de lancement comme avant, et un fichier par jour dans `folder` (None : fenêtre
+    seule). Un dossier qu'on ne peut pas écrire n'empêche pas l'appli de démarrer."""
+    global _crash_file
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
+    if folder is None:
+        return
+    try:
+        handler = DailyLog(folder)
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S"))
+        handler.open(time.strftime("%Y-%m-%d"))
+        logging.getLogger().addHandler(handler)
+    except OSError as e:
+        log.warning("pas de journal dans un fichier (%s) : %s", folder, e)
+        return
+    try:
+        import faulthandler
+        _crash_file = (folder / "plantage.log").open("a", encoding="utf-8")
+        faulthandler.enable(_crash_file)
+    except (OSError, RuntimeError) as e:
+        log.warning("pas de trace des arrêts brutaux : %s", e)
+
+    def uncaught(kind, value, trace) -> None:
+        log.critical("arrêt de l'appli sur une erreur", exc_info=(kind, value, trace))
+        sys.__excepthook__(kind, value, trace)
+
+    sys.excepthook = uncaught
+
+
+_priority: str | None = None   # « normale » ou « basse » : la priorité que l'appli s'est donnée en dernier
+
+
+def set_priority(level: str) -> None:
+    """Donne à l'appli (et à ce qu'elle lancera : ffmpeg) la priorité « normale » ou « basse » de Windows.
+    Sans effet ailleurs, et quand elle l'a déjà."""
+    global _priority
+    if level == _priority or sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)   # instance à part : rien n'est changé pour les autres
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    k32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    # NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS
+    if k32.SetPriorityClass(k32.GetCurrentProcess(), 0x20 if level == "normale" else 0x4000):
+        if _priority is not None:
+            log.info("priorité %s", "normale : une chanson se prépare" if level == "normale" else "basse")
+        _priority = level
 
 
 def amp_max() -> int:
@@ -105,6 +219,7 @@ class Party:
         self.relay_ws: aiohttp.ClientWebSocketResponse | None = None
         self.tvs: set[web.WebSocketResponse] = set()
         self.embed_tvs: set[web.WebSocketResponse] = set()  # écrans capables de la lecture directe (Chrome)
+        self.ctl_tvs: set[web.WebSocketResponse] = set()    # écrans qui appliquent les réglages des téléphones
         self.screen: web.WebSocketResponse | None = None    # l'écran qui a la main : le seul à jouer la chanson
         self.screen_seq: dict[web.WebSocketResponse, int] = {}  # ordre d'arrivée des écrans branchés
         self.screen_n = 0
@@ -116,6 +231,15 @@ class Party:
         self.wake_refiner = asyncio.Event()
         self.refined: set[str] = set()   # chansons déjà passées par l'alignement mot à mot depuis le lancement
         self.refining: str | None = None
+        self.refining_bg = False         # la chanson en cours d'alignement vient du cache, pas de la soirée
+        self.refiner_on = False          # l'alignement mot à mot est en service (modèle installé)
+        self.rescan = False              # le cache a reçu des chansons à affiner : la liste est à refaire
+        # Chansons à préparer à l'avance (page /preparer), après celles de la soirée : voir prep_next.
+        self.prep: list[dict] = []
+        self.prep_file = CACHE / "preparation.json"
+        self.prep_paused = False
+        self.next_pid = 1
+        self.prep_yt_at = -PREP_YT_GAP   # horloge monotone du dernier téléchargement YouTube de la liste
         self.next_qid = 1
         self.jobs: set[asyncio.Task] = set()   # demandes de téléphones traitées sans retenir les autres messages
         self.search_q: dict[str, str] = {}     # cid -> recherche en cours ou en attente (la dernière compte)
@@ -124,6 +248,10 @@ class Party:
         self.amp: heos.Amp | None = None
         self.amp_at: dict[str, float] = {}     # cid -> instant de sa dernière commande de volume
         self.amp_by: tuple[str, float] | None = None  # qui vient de toucher au volume, et quand
+        self.ctl_at: dict[str, float] = {}     # cid -> instant de son dernier réglage de la chanson en cours
+        # Chansons du cache prêtes sans attente, pour les téléphones (build_catalog) ; None : liste à refaire.
+        self.catalog: list[dict] | None = None
+        self.ready_n = 0                       # leur nombre, annoncé dans l'état des téléphones
         self.listen: dict | None = None        # mode écoute : le morceau que l'ampli joue, et ses paroles
         # Chanson qui jouait à l'arrêt de l'appli, reprise en tête de file : l'écran l'a gardée à l'image, ses
         # fichiers ne doivent pas être remplacés (level_song) même si elle n'est pas encore redevenue `now`.
@@ -170,12 +298,16 @@ class Party:
             return full
         return {**full, "now": None, "listen": None, "standby": self.screen_kind() or "attente"}
 
-    async def screen_joined(self, ws: web.WebSocketResponse, embed: bool, fresh: bool = False) -> None:
+    async def screen_joined(self, ws: web.WebSocketResponse, embed: bool, fresh: bool = False,
+                            ctl: bool = False) -> None:
         """Un écran vient de se brancher. `embed` : écran Chrome (tv.html), qui sait faire la lecture directe ;
-        `fresh` : sa page vient d'être ouverte par quelqu'un, ce n'est pas une reconnexion."""
+        `fresh` : sa page vient d'être ouverte par quelqu'un, ce n'est pas une reconnexion ; `ctl` : il sait
+        appliquer les réglages demandés par les téléphones (pause, niveau de voix, décalage des paroles)."""
         self.screen_n += 1
         self.screen_seq[ws] = self.screen_n
         self.tvs.add(ws)
+        if ctl:
+            self.ctl_tvs.add(ws)
         if embed:
             self.embed_tvs.add(ws)
             if fresh:
@@ -199,6 +331,7 @@ class Party:
                  len(self.tvs) - 1)
         self.tvs.discard(ws)
         self.embed_tvs.discard(ws)
+        self.ctl_tvs.discard(ws)
         self.screen_seq.pop(ws, None)
         if self.repick():
             self.spawn(self.screen_took_over())
@@ -207,11 +340,12 @@ class Party:
         """Redonne la main, sans attente : `screen` est toujours None ou un écran branché. Vrai si elle a
         changé de mains ; il reste alors à le dire (screen_took_over)."""
         new = self.pick_screen()
-        if new is None and self.tvs and self.hold_timer is None:
-            # un écran Chrome est là, mais on attend encore l'appli de la TV : on y revient à la fin du délai
+        if new is None and time.monotonic() < self.tv_hold and self.hold_timer is None:
+            # On attend encore le retour de l'appli de la TV : on y revient à la fin du délai, pour donner la
+            # main à l'écran Chrome s'il y en a un, et sinon dire aux téléphones qu'aucun écran n'est ouvert.
             def again() -> None:
                 self.hold_timer = None
-                self.spawn(self.screens_changed())
+                self.spawn(self.hold_over())
             self.hold_timer = asyncio.get_running_loop().call_later(
                 max(0.0, self.tv_hold - time.monotonic()) + 0.05, again)
         if new is self.screen:
@@ -243,9 +377,22 @@ class Party:
             await self.broadcast()
 
     async def screens_changed(self) -> None:
-        """Redonne la main : à appeler quand un écran arrive, et quand l'attente de la TV prend fin."""
+        """Redonne la main : à appeler quand un écran arrive."""
         if self.repick():
             await self.screen_took_over()
+
+    async def hold_over(self) -> None:
+        """L'attente du retour de l'appli de la TV prend fin : la main va à l'écran Chrome s'il y en a un ;
+        sinon les téléphones apprennent qu'aucun écran n'est ouvert (`screen` passe de « attente » à null)."""
+        if self.repick():
+            await self.screen_took_over()
+        else:
+            await self.to_phone("*", self.phone_state())
+
+    def screen_for_phones(self) -> str | None:
+        """L'écran qui a la main, vu des téléphones : « tv », « pc », « attente » pendant qu'on attend le
+        retour de l'appli de la TV, None quand aucun écran n'est ouvert (les chansons ne démarreront pas)."""
+        return self.screen_kind() or ("attente" if time.monotonic() < self.tv_hold else None)
 
     # ---------- file enregistrée ----------
     def save(self) -> None:
@@ -297,7 +444,7 @@ class Party:
 
     # ---------- états ----------
     def _item(self, it: dict) -> dict:
-        d = {k: it.get(k) for k in ("qid", "title", "by", "uid", "status", "step", "mode", "duration")}
+        d = {k: it.get(k) for k in ("qid", "id", "title", "by", "uid", "status", "step", "mode", "duration")}
         # Secondes restantes avant que la chanson soit prête (estimation) : le téléphone fait le compte à rebours.
         eta = it.get("eta")
         d["eta_in"] = max(0, round(eta - time.time())) if eta and it.get("status") == "preparing" else None
@@ -347,7 +494,9 @@ class Party:
 
     def phone_state(self) -> dict:
         return {"t": "state", "now": self._item(self.now) if self.now else None,
-                "queue": [self._item(it) for it in self.queue], "line": self.status_line(), "amp": self.amp_state()}
+                "queue": [self._item(it) for it in self.queue], "line": self.status_line(), "amp": self.amp_state(),
+                "screen": self.screen_for_phones(), "ready": self.ready_n,
+                "ctl": self.screen is not None and self.screen in self.ctl_tvs}
 
     def tv_state(self) -> dict:
         now = None
@@ -428,13 +577,33 @@ class Party:
     async def drop(self, item: dict, why: str, what: str = "n'a pas pu être récupérée") -> None:
         """Retire une chanson impossible à jouer, en le disant à qui l'a demandée et sur la TV."""
         item["stage"] = item["status"] = "error"
+        if item.get("prep"):   # chanson de la liste de préparation : elle y reste, la page /preparer dit pourquoi
+            item["step"] = why
+            return
         await self.to_singer(item, {"t": "notice", "level": "error", "text": f"« {item['title']} » {what}. {why}"})
         await self.to_tvs({"t": "toast", "text": f"⚠ « {item['title']} » indisponible"})
         if item in self.queue:
             self.queue.remove(item)  # le message suffit : pas de ligne morte dans la file
 
+    def tune_priority(self) -> None:
+        """La priorité de l'appli suit ce qu'on attend d'elle : normale tant qu'elle prépare une chanson de la
+        soirée ou en affine les paroles, basse (« inférieure à la normale ») le reste du temps, pour que le
+        travail de fond — liste de préparation, cache à mettre à niveau, paroles du cache à affiner — ne gêne
+        ni la vidéo que Chrome joue sur ce poste, ni qui se sert du poste entre-temps.
+        « priorite = 0 » dans calcul.txt garde la priorité basse en toutes circonstances.
+
+        Jusqu'au 2026-12-21 l'appli demandait la priorité basse une fois pour toutes, au démarrage, mais cet
+        appel à Windows échouait sans rien dire (poignée du processus passée sans type, refusée en 64 bits :
+        erreur 6). Elle a donc toujours tourné en priorité normale, et toutes les soirées et toutes les mesures
+        de durée se sont faites ainsi. La préparation d'une chanson attendue garde cette priorité, que la vidéo
+        en cours passe par l'appli de la TV ou par Chrome sur ce poste ; seul le travail de fond descend."""
+        waited = (any(it.get("status") == "preparing" for it in self.queue)
+                  or (self.refining is not None and not self.refining_bg))
+        set_priority("normale" if waited and processing.tuning().get("priorite", 1) else "basse")
+
     async def broadcast(self) -> None:
         self.save()
+        self.tune_priority()
         await self.to_phone("*", self.phone_state())
         await self.state_to_tvs()
 
@@ -493,19 +662,23 @@ class Party:
                 await self.to_phone(cid, {"t": "who"})
             return
         if event == "leave":
-            self.people.pop(data.get("cid"), None)
+            gone = self.people.pop(data.get("cid"), None)
+            if gone:
+                log.info("téléphone parti : %s (%d branché(s))", gone["name"], len(self.people))
             return
         cid, m = data.get("from"), data.get("msg")
         if not isinstance(cid, str) or not isinstance(m, dict):
             return
-        slow = {"search": self.on_search, "suggest": self.on_suggest, "amp": self.on_amp}.get(m.get("t"))
+        slow = {"search": self.on_search, "suggest": self.on_suggest, "amp": self.on_amp,
+                "catalog": self.on_catalog}.get(m.get("t"))
         if slow:
-            # Ce qui attend une réponse du dehors (sites de vidéos, Deezer, ampli) ne retient pas les messages
-            # des autres téléphones : une recherche de 5 s faisait attendre d'autant l'ajout du voisin.
+            # Ce qui attend une réponse du dehors (sites de vidéos, Deezer, ampli, lecture du cache) ne retient
+            # pas les messages des autres téléphones : une recherche de 5 s faisait attendre d'autant l'ajout
+            # du voisin.
             self.spawn(slow(cid, m))
             return
         handler = {"hello": self.on_hello, "add": self.on_add, "remove": self.on_remove,
-                   "skip": self.on_skip}.get(m.get("t"))
+                   "skip": self.on_skip, "ctl": self.on_ctl}.get(m.get("t"))
         if handler:
             await handler(cid, m)
 
@@ -539,6 +712,10 @@ class Party:
     async def on_hello(self, cid: str, m: dict) -> None:
         name = text(m.get("name"), 24) or "Anonyme"
         uid = text(m.get("uid"), 40)
+        if self.people.get(cid) != {"name": name, "uid": uid}:
+            # une ligne par connexion (un téléphone qui sort de veille se reconnecte) : qui est là, et depuis quand
+            log.info("téléphone branché : %s (%s, %d branché(s))", name, uid[-6:] or "sans identifiant",
+                     len(self.people) + (cid not in self.people))
         self.people[cid] = {"name": name, "uid": uid}
         await self.to_phone(cid, self.phone_state())
 
@@ -696,8 +873,14 @@ class Party:
         title = text(m.get("title"), 150) or vid
         keep_voice = m.get("keep_voice") is True
         mode = "asis" if keep_voice or processing.looks_karaoke(title) else "kara"
+        # « Pour qui ? » : un téléphone ajoute souvent les chansons de toute la tablée. `for` est le prénom de
+        # qui chantera, affiché à la place de celui du téléphone ; la chanson reste celle du téléphone (uid) :
+        # c'est lui qui peut la retirer, et lui qui reçoit ses messages.
+        singer = text(m.get("for"), 24)
+        if singer.casefold() == person["name"].casefold():
+            singer = ""
         item = {"qid": self.next_qid, "id": vid, "title": title, "mode": mode,
-                "duration": duration, "by": person["name"], "uid": person["uid"], "cid": cid,
+                "duration": duration, "by": singer or person["name"], "uid": person["uid"], "cid": cid,
                 "status": "preparing", "stage": "download", "step": "téléchargement"}
         # Chanson choisie dans l'aide à la saisie avant la recherche : des noms propres pour chercher les
         # paroles, à condition que la vidéo retenue soit bien cette chanson-là (son titre doit le dire).
@@ -707,7 +890,7 @@ class Party:
             item["hint"] = {"artist": artist, "track": track}
         self.next_qid += 1
         self.queue.append(item)
-        log.info("ajout : %s par %s", item["title"], item["by"])
+        log.info("ajout : %s par %s%s", item["title"], person["name"], f" pour {singer}" if singer else "")
         ready_soon = (CACHE / f"{vid}{'.kara' if mode == 'kara' else ''}.mp4").exists()
         if ready_soon:
             wait = "déjà prête"
@@ -716,9 +899,15 @@ class Party:
             wait = "YouTube bloque les téléchargements, elle passera en lecture directe si la vidéo l'autorise"
         else:
             wait = "téléchargement puis retrait de la voix (~3 min)" if mode == "kara" else "téléchargement"
-        await self.to_phone(cid, {"t": "notice", "level": "ok",
-                                  "text": f"« {title} » ajoutée en position {len(self.queue)} : {wait}."})
-        await self.to_tvs({"t": "toast", "text": f"🎤 {person['name']} a ajouté « {title} »"})
+        # Rien ne démarrera tant qu'aucun écran n'est ouvert : le dire à qui ajoute (le 2026-12-21, des chansons
+        # « prêtes » ont attendu trois quarts d'heure, l'appli de la TV fermée, sans que rien ne le dise).
+        no_screen = (" Aucun écran n'est ouvert pour l'instant : elle attendra."
+                     if self.screen_for_phones() is None else "")
+        await self.to_phone(cid, {"t": "notice", "level": "ok", "text":
+                                  f"« {title} » ajoutée{' pour ' + singer if singer else ''} en position "
+                                  f"{len(self.queue)} : {wait}.{no_screen}"})
+        await self.to_tvs({"t": "toast", "text": f"🎤 {person['name']} a ajouté « {title} »"
+                                                 + (f" pour {singer}" if singer else "")})
         await self.broadcast()
         self.wake_downloader.set()
 
@@ -739,9 +928,226 @@ class Party:
         await self.to_tvs({"t": "toast", "text": f"⏭ Passée par {who}"})
         await self.advance(self.now["qid"])
 
+    async def on_ctl(self, cid: str, m: dict) -> None:
+        """Réglage de la chanson en cours depuis un téléphone : pause, niveau de voix (dir = 1 : plus de voix),
+        décalage des paroles (dir = 1 : plus tard). Transmis tel quel à l'écran qui a la main, qui l'applique
+        comme ses propres touches et l'affiche ; cinq par seconde au plus par téléphone."""
+        person, now = self.people.get(cid), time.monotonic()
+        if person is None:
+            await self.to_phone(cid, {"t": "who"})
+            return
+        do, way = m.get("do"), m.get("dir")
+        if (self.now is None or do not in ("pause", "voice", "lyrics") or (do != "pause" and way not in (1, -1))
+                or now - self.ctl_at.get(cid, 0.0) < 0.2):
+            return
+        self.ctl_at[cid] = now
+        if self.screen is None or self.screen not in self.ctl_tvs:
+            await self.to_phone(cid, {"t": "toast", "text": "Cet écran ne prend pas les réglages du téléphone."})
+            return
+        await self.to_tvs({"t": "ctl", "do": do, "dir": 0 if do == "pause" else way, "qid": self.now["qid"],
+                           "by": person["name"]})
+
+    # ---------- chansons déjà prêtes ----------
+    async def refresh_catalog(self) -> None:
+        """Relit dans le cache la liste des chansons prêtes sans attente, hors de la boucle, et annonce leur
+        nombre aux téléphones s'il a changé."""
+        items = await asyncio.get_running_loop().run_in_executor(None, build_catalog)
+        self.catalog = items
+        if len(items) != self.ready_n:
+            self.ready_n = len(items)
+            await self.to_phone("*", self.phone_state())
+
+    def catalog_changed(self) -> None:
+        """Une chanson vient d'entrer dans le cache, ou d'y être traitée : la liste est à refaire."""
+        self.catalog = None
+        self.spawn(self.refresh_catalog())
+
+    async def on_catalog(self, cid: str, m: dict) -> None:
+        """Les chansons du cache qui démarrent sans attente, pour le téléphone qui les demande. `queued` : déjà
+        dans la file ou en train de jouer."""
+        if self.catalog is None:
+            await self.refresh_catalog()
+        busy = {it["id"] for it in self.queue} | ({self.now["id"]} if self.now else set())
+        await self.to_phone(cid, {"t": "catalog", "items": [{**it, "queued": it["id"] in busy}
+                                                              for it in self.catalog or []]})
+
+    # ---------- préparation à l'avance ----------
+    # Demandé le 2026-12-21 (« préparer une playlist la veille ») : la page http://127.0.0.1:8765/preparer, sur
+    # ce poste, reçoit une liste de chansons ; l'appli les télécharge, en retire la voix et cale leurs paroles
+    # quand rien ne presse, pour qu'à la soirée elles démarrent sans attente (les téléphones les trouvent dans
+    # leurs « chansons déjà prêtes »). Elles passent par les mêmes tâches que les chansons de la file
+    # (downloader, separator), après elles, et gardent la priorité basse de l'appli (tune_priority).
+    def prep_next(self, stage: str) -> dict | None:
+        """La chanson de la liste de préparation à faire passer par l'étape `stage` (« download » ou
+        « separate »), ou None : rien à faire, liste suspendue, ou ce n'est pas le moment. Aucune n'est prise
+        tant qu'une chanson de la soirée se prépare ; une fois prise, elle va au bout de son étape : une
+        chanson ajoutée à ce moment-là attend donc la fin d'un retrait de voix (20 à 35 s par le serveur de
+        calcul, 1 à 3 min sur ce poste)."""
+        if self.prep_paused or any(it.get("status") == "preparing" for it in self.queue):
+            return None
+        if stage == "separate":
+            if self.refiner_on and self.next_to_refine() is not None:
+                return None   # des paroles d'une chanson de la soirée attendent l'alignement mot à mot : elles d'abord
+            return next((it for it in self.prep if it["stage"] == "separate"), None)
+        # Téléchargement : une seule chanson d'avance sur le retrait de la voix, et pas de rafale sur YouTube.
+        if any(it["stage"] == "separate" and not it.get("separating") for it in self.prep):
+            return None
+        now, blocked = time.monotonic(), sources.youtube_blocked()
+        for it in self.prep:
+            if it["stage"] != "download" or now < it.get("retry_at", 0.0):
+                continue
+            if not (CACHE / f"{it['id']}.mp4").exists() and sources.origin(it["id"])[0] == "youtube":
+                if blocked:
+                    it["step"] = "en attente : YouTube bloque les téléchargements"
+                    continue
+                if now - self.prep_yt_at < PREP_YT_GAP:
+                    continue
+            return it
+        return None
+
+    def next_to_refine(self) -> str | None:
+        """La chanson de la soirée (dans la file, ou en cours) dont les paroles attendent l'alignement mot à
+        mot, ou y passent."""
+        return next((it["id"] for it in [*self.queue, self.now] if it and it.get("status") == "ready"
+                     and it["id"] not in self.refined and refinable(it["id"], it.get("lyrics"))), None)
+
+    def prep_add(self, songs) -> str:
+        """Ajoute à la liste de préparation les chansons choisies sur la page : pour chacune `id`, `title`,
+        `duration`, et `artist` / `track` (la ligne tapée) pour chercher les paroles. Rend une phrase pour
+        la page."""
+        added = ready = known = refused = 0
+        for s in songs if isinstance(songs, list) else []:
+            vid = s.get("id") if isinstance(s, dict) else None
+            if not isinstance(vid, str) or not VIDEO_ID.match(vid):
+                refused += 1
+                continue
+            duration = s.get("duration") if isinstance(s.get("duration"), (int, float)) else None
+            title = text(s.get("title"), 150) or vid
+            mode = "asis" if processing.looks_karaoke(title) else "kara"
+            old = next((it for it in self.prep if it["id"] == vid), None)
+            if song_ready(vid, mode):
+                ready += 1
+            elif old is not None and old["status"] != "error":
+                known += 1
+            elif (duration and duration > MAX_DURATION) or (old is None and len(self.prep) >= PREP_MAX):
+                refused += 1
+            else:
+                if old is not None:
+                    self.prep.remove(old)   # un échec d'avant : on repart d'une ligne neuve
+                item = {"pid": self.next_pid, "id": vid, "title": title, "mode": mode, "duration": duration,
+                        "prep": True, "status": "preparing", "stage": "download", "step": "en attente"}
+                artist, track = text(s.get("artist"), 80), text(s.get("track"), 120)
+                track = re.sub(r"\s*[\(\[].*?[\)\]]", "", track).strip() or track   # comme on_add
+                if artist and track and processing.title_match(track, title):
+                    item["hint"] = {"artist": artist, "track": track}
+                self.next_pid += 1
+                self.prep.append(item)
+                added += 1
+        if added:
+            log.info("liste de préparation : %d chanson(s) ajoutée(s), %d en tout", added, len(self.prep))
+        said = [f"{added} chanson{'s' if added > 1 else ''} ajoutée{'s' if added > 1 else ''} à la liste"]
+        if ready:
+            said.append(f"{ready} déjà prête{'s' if ready > 1 else ''}")
+        if known:
+            said.append(f"{known} déjà dans la liste")
+        if refused:
+            said.append(f"{refused} refusée{'s' if refused > 1 else ''} (trop longue, ou liste pleine)")
+        return ", ".join(said) + "."
+
+    def prep_state(self) -> dict:
+        """La liste de préparation pour la page : chaque chanson et où elle en est, le temps qu'il reste à
+        l'estime, et ce qui la retient (liste suspendue, chanson de la soirée en préparation, YouTube)."""
+        remote, now, items, left = processing.remote_ready(), time.time(), [], 0.0
+        for it in self.prep:
+            eta = it.get("eta") if it["status"] == "preparing" and it.get("step") != "en attente" else None
+            eta_in = max(0, round(eta - now)) if eta and eta > now else None
+            if it["status"] == "preparing":
+                dur = it.get("duration") or 240
+                whole = (0 if (CACHE / f"{it['id']}.mp4").exists() else 15) + (
+                    prep_step("préparation du son", dur, remote)[1] if it["mode"] == "kara" else 5)
+                left += min(whole, eta_in) if eta_in is not None and it.get("separating") else whole
+            items.append({"pid": it["pid"], "id": it["id"], "title": it["title"], "duration": it.get("duration"),
+                          "mode": it["mode"], "status": it["status"], "step": it.get("step"), "eta_in": eta_in,
+                          "src": sources.origin(it["id"])[0], "took": it.get("took")})
+        return {"items": items, "paused": self.prep_paused, "left_s": round(left),
+                "party": any(it.get("status") == "preparing" for it in self.queue),
+                "youtube_blocked": sources.youtube_blocked(), "remote": remote}
+
+    def save_prep(self) -> None:
+        """Enregistre la liste de préparation : un redémarrage de l'appli la reprend où elle en était."""
+        data = {"next_pid": self.next_pid, "paused": self.prep_paused,
+                "items": [{k: it.get(k) for k in PREP_SAVED} for it in self.prep]}
+        try:
+            tmp = self.prep_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(self.prep_file)
+        except OSError as e:
+            log.warning("liste de préparation non enregistrée : %s", e)
+
+    def restore_prep(self) -> None:
+        """Reprend la liste de préparation enregistrée, sans limite d'âge (elle se prépare la veille). Une
+        chanson dont la préparation a été interrompue repart du téléchargement, immédiat si le fichier est là."""
+        try:
+            data = json.loads(self.prep_file.read_text(encoding="utf-8"))
+            for saved in data.get("items") or []:
+                if not (isinstance(saved.get("pid"), int) and VIDEO_ID.match(saved.get("id") or "")
+                        and saved.get("mode") in ("kara", "asis")):
+                    continue
+                it = {k: saved.get(k) for k in PREP_SAVED}
+                it["prep"], it["title"] = True, text(it.get("title"), 150) or it["id"]
+                if it.get("status") in ("ready", "error"):
+                    it["stage"] = it["status"]
+                else:
+                    it.update(status="preparing", stage="download", step="en attente")
+                self.prep.append(it)
+            self.next_pid = max([int(data.get("next_pid") or 1)] + [it["pid"] + 1 for it in self.prep])
+            self.prep_paused = data.get("paused") is True
+        except Exception as e:  # fichier absent, abîmé ou d'un autre format : on repart d'une liste vide
+            if not isinstance(e, FileNotFoundError):
+                log.warning("liste de préparation enregistrée illisible : %s", e)
+            self.prep.clear()
+            return
+        todo = sum(1 for it in self.prep if it["status"] == "preparing")
+        if todo:
+            log.info("liste de préparation reprise : %d chanson(s) à préparer%s", todo,
+                     " (suspendue)" if self.prep_paused else "")
+            self.wake_downloader.set()
+
 
 # ---------- vidéos ----------
 INFO_KEYS = ("title", "duration", "artist", "track", "channel")
+
+
+def build_catalog() -> list[dict]:
+    """Les chansons du cache qui démarrent sans attente, pour les téléphones, par ordre alphabétique. `kind` :
+    « kara » (clip traité : voix retirée et paroles), « asis » (vidéo karaoké, jouée telle quelle) ou « voice »
+    (clip resté avec sa voix d'origine : le retirer demanderait un passage de Demucs, il est donc proposé avec
+    sa voix). Une vidéo du cache sans fiche {id}.info.json n'a pas de titre à montrer : elle n'y est pas."""
+    import unicodedata
+    out = []
+    for meta in CACHE.glob("*.info.json"):
+        vid = meta.name[:-len(".info.json")]
+        video = CACHE / f"{vid}.mp4"
+        try:
+            if not VIDEO_ID.match(vid) or not video.exists():
+                continue
+            info = json.loads(meta.read_text(encoding="utf-8"))
+            title = text(info.get("title"), 150)
+            if not title:
+                continue
+            lyr, found = CACHE / f"{vid}.lyrics.json", False
+            kara = (CACHE / f"{vid}.kara.mp4").exists() and lyr.exists()
+            if lyr.exists():
+                found = bool(json.loads(lyr.read_text(encoding="utf-8")).get("found"))
+            dur = info.get("duration")
+            out.append({"id": vid, "title": title, "duration": dur if isinstance(dur, (int, float)) else None,
+                        "kind": "kara" if kara else "asis" if processing.looks_karaoke(title) else "voice",
+                        "lyrics": found, "src": sources.origin(vid)[0],
+                        "at": int(meta.stat().st_mtime)})   # date du téléchargement : la fiche n'est écrite qu'alors
+        except (OSError, ValueError, AttributeError):
+            continue   # fiche illisible, ou fichier remplacé pendant la lecture : la chanson manquera à la liste
+    out.sort(key=lambda it: unicodedata.normalize("NFKD", it["title"]).casefold())
+    return out
 
 
 def download_video(vid: str) -> dict:
@@ -948,6 +1354,27 @@ def video_codec(path: Path) -> str:
 
 def mark_ready(item: dict, step: str | None = None) -> None:
     item["stage"], item["status"], item["step"] = "ready", "ready", step
+    if item.get("prep"):   # préparée à l'avance : tout est dans le cache, la liste n'en garde que la ligne
+        item.pop("lyrics", None)
+        item.pop("info", None)
+
+
+def song_ready(vid: str, mode: str) -> bool:
+    """La chanson démarrerait-elle sans attente ? « kara » : clip traité (voix retirée, paroles cherchées) ;
+    « asis » (vidéo jouée telle quelle) : téléchargée."""
+    if mode == "kara":
+        return (CACHE / f"{vid}.kara.mp4").exists() and (CACHE / f"{vid}.lyrics.json").exists()
+    return (CACHE / f"{vid}.mp4").exists()
+
+
+async def idle(event: asyncio.Event, more: bool = False) -> None:
+    """Attend d'être réveillée ; POLL secondes au plus quand du travail de fond (liste de préparation) attend
+    son heure."""
+    event.clear()
+    try:
+        await asyncio.wait_for(event.wait(), POLL if more else None)
+    except asyncio.TimeoutError:
+        pass
 
 
 async def plain_lyrics(party: Party, item: dict, info: dict) -> None:
@@ -1008,13 +1435,15 @@ def load_cached_kara(item: dict) -> bool:
 async def downloader(party: Party) -> None:
     loop = asyncio.get_running_loop()
     while True:
-        item = next((it for it in party.queue if it["stage"] == "download"), None)
+        # les chansons de la soirée d'abord, puis celles de la liste de préparation (Party.prep_next)
+        item = next((it for it in party.queue if it["stage"] == "download"), None) or party.prep_next("download")
         if item is None:
-            party.wake_downloader.clear()
-            await party.wake_downloader.wait()
+            await idle(party.wake_downloader, any(it["stage"] == "download" for it in party.prep))
             continue
-        t0 = time.monotonic()
+        t0, prep = time.monotonic(), bool(item.get("prep"))
         cached = (CACHE / f"{item['id']}.mp4").exists()
+        if prep and not cached and sources.origin(item["id"])[0] == "youtube":
+            party.prep_yt_at = t0
         item["step"] = "vérification" if cached else "téléchargement"
         # Rutube : 3 à 4 s de téléchargement, jusqu'à 14 s quand il faut réencoder au format de la TV
         # (mesuré le 2026-12-20 sur 14 chansons) ; YouTube : une vingtaine de secondes.
@@ -1029,6 +1458,8 @@ async def downloader(party: Party) -> None:
                 info = {**info, "artist": hint["artist"], "track": hint["track"]}  # voir on_add
             item["info"] = info
             log.info("téléchargée en %.0f s : %s", time.monotonic() - t0, item["title"])
+            if not cached:
+                party.catalog_changed()   # une vidéo de plus dans le cache
             if item["mode"] == "asis" or (CACHE / f"{item['id']}.kara.mp4").exists():
                 # La chanson va être prête sans passer par Demucs : niveau sonore commun d'abord (les autres
                 # y passent après le retrait de la voix, voir separator).
@@ -1051,10 +1482,16 @@ async def downloader(party: Party) -> None:
                 party.wake_separator.set()
         except YoutubeBlocked as e:
             log.warning("YouTube refuse le téléchargement de %s : %s", item["id"], str(e)[:120])
-            await play_direct(party, item)
+            if prep:   # elle attendra que YouTube laisse de nouveau télécharger
+                item["step"], item["eta"] = "en attente : YouTube bloque les téléchargements", None
+                item["retry_at"] = time.monotonic() + PREP_RETRY
+            else:
+                await play_direct(party, item)
         except Exception as e:
             log.warning("échec du téléchargement de %s : %s", item["id"], e)
             await party.drop(item, "Vidéo indisponible ou protégée : essaie une autre version.")
+        if prep:
+            party.save_prep()
         await party.broadcast()
         await party.maybe_start()
 
@@ -1085,10 +1522,16 @@ async def separator(party: Party) -> None:
     """Retire la voix et cale les paroles, une chanson à la fois (Demucs occupe la moitié des cœurs)."""
     loop = asyncio.get_running_loop()
     while True:
-        item = next((it for it in party.queue if it["stage"] == "separate"), None)
+        # les chansons de la soirée d'abord, puis celles de la liste de préparation (Party.prep_next)
+        item = next((it for it in party.queue if it["stage"] == "separate"), None) or party.prep_next("separate")
         if item is None:
-            party.wake_separator.clear()
-            await party.wake_separator.wait()
+            await idle(party.wake_separator, any(it["stage"] == "separate" for it in party.prep))
+            continue
+        prep = bool(item.get("prep"))
+        if prep and load_cached_kara(item):   # traitée entre-temps, pour la soirée
+            mark_ready(item)
+            party.save_prep()
+            party.wake_downloader.set()
             continue
 
         dur = item.get("duration") or 240
@@ -1125,13 +1568,23 @@ async def separator(party: Party) -> None:
                 except Exception:
                     log.exception("recalage des paroles de %s abandonné", vid)
             found = item["lyrics"]["found"]
-            log.info("traitée en %.0f s : %s (paroles %s)", time.monotonic() - t0, item["title"],
-                     "trouvées" if found else "introuvables")
+            log.info("%s en %.0f s : %s (paroles %s)", "préparée à l'avance" if prep else "traitée",
+                     time.monotonic() - t0, item["title"], "trouvées" if found else "introuvables")
             mark_ready(item, None if found else "sans paroles")
+            party.catalog_changed()   # un clip traité de plus : il démarrera sans attente la prochaine fois
         except Exception:
-            log.exception("échec du retrait de la voix pour %s, elle sera jouée telle quelle", vid)
-            item["mode"] = "asis"
-            mark_ready(item, "voix d'origine")
+            if prep:
+                log.exception("échec du retrait de la voix pour %s (liste de préparation)", vid)
+                await party.drop(item, "Le retrait de la voix a échoué.")
+            else:
+                log.exception("échec du retrait de la voix pour %s, elle sera jouée telle quelle", vid)
+                item["mode"] = "asis"
+                mark_ready(item, "voix d'origine")
+        if prep:
+            item["took"] = round(time.monotonic() - t0)
+            party.rescan = True           # ses paroles sont à affiner mot à mot, comme celles du reste du cache
+            party.save_prep()
+            party.wake_downloader.set()   # la suivante de la liste peut venir
         await party.broadcast()
         await party.maybe_start()
         party.wake_refiner.set()
@@ -1166,27 +1619,42 @@ async def refiner(party: Party) -> None:
     if not await loop.run_in_executor(None, processing.word_model_ready):
         log.info("pas d'alignement mot à mot : il manque torchaudio ou %s", processing.WORD_MODEL)
         return
+    party.refiner_on = True
     backlog = await loop.run_in_executor(None, unrefined_cache)
     if backlog:
         log.info("alignement mot à mot : %d chanson(s) du cache à affiner quand rien ne presse", len(backlog))
 
+    def prep_wants() -> bool:  # une chanson de la liste de préparation attend Demucs (ou y passe)
+        return not party.prep_paused and any(it.get("stage") == "separate" for it in list(party.prep))
+
     def busy() -> bool:  # une chanson attend Demucs (ou y passe) : appelé aussi depuis le thread du modèle
-        return any(it.get("stage") == "separate" for it in list(party.queue))
+        # Ordre des travaux lourds : voix des chansons de la soirée, leurs paroles, voix de la liste de
+        # préparation, paroles du cache. Une chanson du cache laisse donc aussi la place à la liste.
+        return (any(it.get("stage") == "separate" for it in list(party.queue))
+                or (party.refining_bg and prep_wants()))
 
     while True:
+        party.refining_bg = False
         if busy():
-            await asyncio.sleep(5)
+            await asyncio.sleep(POLL)
             continue
-        vid = next((it["id"] for it in [*party.queue, party.now] if it and it.get("status") == "ready"
-                    and it["id"] not in party.refined and refinable(it["id"], it.get("lyrics"))), None)
-        if vid is None:
+        vid = party.next_to_refine()
+        from_cache = vid is None
+        if from_cache:
+            if prep_wants():
+                await asyncio.sleep(POLL)
+                continue
+            if party.rescan:   # des chansons préparées à l'avance sont entrées dans le cache
+                party.rescan = False
+                backlog = await loop.run_in_executor(None, unrefined_cache)
             backlog = [v for v in backlog if v not in party.refined]
             vid = backlog[0] if backlog else None
         if vid is None:
             party.wake_refiner.clear()
             await party.wake_refiner.wait()
             continue
-        party.refining, t0, lyrics = vid, time.monotonic(), None
+        party.refining, party.refining_bg, t0, lyrics = vid, from_cache, time.monotonic(), None
+        party.tune_priority()   # paroles d'une chanson de la soirée : priorité normale ; du cache : basse
         try:
             lyrics = await loop.run_in_executor(
                 None, processing.word_align, CACHE / f"{vid}.mp4", CACHE / f"{vid}.kara.mp4",
@@ -1195,6 +1663,7 @@ async def refiner(party: Party) -> None:
             log.exception("alignement mot à mot de %s abandonné", vid)
         finally:
             party.refining = None
+            party.tune_priority()
         if lyrics is None and busy():
             continue  # interrompu pour laisser passer Demucs : on y reviendra
         party.refined.add(vid)
@@ -1262,10 +1731,13 @@ async def ws_tv(request: web.Request) -> web.WebSocketResponse:
     # ne garde donc pas la main. Le relais du port 80 recopie les octets : c'est la TV elle-même qui répond.
     ws = web.WebSocketResponse(heartbeat=20)
     await ws.prepare(request)
+    t0 = time.monotonic()
     try:
         # embed=1 : écran Chrome (tv.html), qui sait jouer une vidéo YouTube en direct ; sans cela, l'appli de
         # la TV. fresh=1 : page Chrome ouverte à l'instant, et non reconnectée. Voir Party.pick_screen.
-        await party.screen_joined(ws, request.query.get("embed") == "1", request.query.get("fresh") == "1")
+        # ctl=1 : l'écran applique les réglages demandés par les téléphones (message `ctl`).
+        await party.screen_joined(ws, request.query.get("embed") == "1", request.query.get("fresh") == "1",
+                                  request.query.get("ctl") == "1")
         async for msg in ws:
             if msg.type != WSMsgType.TEXT:
                 continue
@@ -1295,6 +1767,10 @@ async def ws_tv(request: web.Request) -> web.WebSocketResponse:
                     sources.direct_played()  # allée au bout : le lecteur intégré fonctionne
                 await party.advance(m.get("qid"))
     finally:
+        # Comment la liaison s'est fermée, pour le journal : 1000 ou 1001, la page a été fermée ou rechargée ;
+        # 1006, coupure sans prévenir (appli de la TV quittée, wifi, ou pas de réponse au battement de 20 s).
+        log.info("liaison de l'écran fermée après %.0f s (code %s%s)", time.monotonic() - t0, ws.close_code,
+                 f", {ws.exception()!r}" if ws.exception() else "")
         party.screen_left(ws)
     return ws
 
@@ -1337,7 +1813,127 @@ async def healthz(request: web.Request) -> web.Response:
                               "refining": party.refining, "refined": len(party.refined),
                               "amp": bool(party.amp is not None and party.amp.connected),
                               "listening": party.listen_state() is not None,
-                              "remote": processing.remote_ready()})
+                              "remote": processing.remote_ready(),
+                              # ready : chansons du cache prêtes sans attente (celles que les téléphones peuvent
+                              # parcourir) ; phones : téléphones branchés qui ont dit leur prénom ; prep : chansons
+                              # de la liste de préparation qui restent à préparer
+                              "ready": party.ready_n, "phones": sum(1 for p in party.people.values() if p),
+                              "prep": sum(1 for it in party.prep if it["status"] == "preparing")})
+
+
+# ---------- page de préparation ----------
+# http://127.0.0.1:8765/preparer : la liste de préparation (Party.prep_next) se remplit depuis ce poste. L'appli
+# n'écoute que sur 127.0.0.1, et le relais de l'appli de la TV ne transmet pas ces adresses ; restent les pages
+# web ouvertes dans un navigateur de ce poste, qui peuvent viser 127.0.0.1 : `local_only` les écarte.
+def local_only(request: web.Request, write: bool = False) -> None:
+    """Refuse ce qui ne vient pas de la page elle-même : nom d'hôte autre que ce poste (une page d'ailleurs qui
+    se ferait passer pour lui par le DNS), origine étrangère et, pour une demande qui change quelque chose,
+    origine absente ou corps qui n'est pas du JSON (ce qu'un formulaire d'une autre page ne sait pas envoyer)."""
+    host = request.headers.get("Host", "")
+    if host.rsplit(":", 1)[0] not in ("127.0.0.1", "localhost"):
+        raise web.HTTPForbidden(text="page réservée à ce poste")
+    origin, mine = request.headers.get("Origin"), f"http://{host}"
+    if origin not in ((mine,) if write else (mine, None)) or (write and request.content_type != "application/json"):
+        raise web.HTTPForbidden(text="demande refusée")
+
+
+async def prep_body(request: web.Request) -> dict:
+    local_only(request, write=True)
+    try:
+        data = await request.json()
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise web.HTTPBadRequest(text="JSON attendu")
+    return data
+
+
+def prep_names(line: str) -> tuple[str, str]:
+    """« artiste - titre » → (artiste, titre) ; ("", "") quand la ligne n'a pas cette forme."""
+    parts = [p.strip() for p in re.split(r"\s+[-–—]\s+", line, maxsplit=1)]
+    return (parts[0][:80], parts[1][:120]) if len(parts) == 2 and all(parts) else ("", "")
+
+
+async def prep_page(request: web.Request) -> web.FileResponse:
+    local_only(request)
+    return web.FileResponse(STATIC / "preparer.html", headers={"Cache-Control": "no-cache"})
+
+
+async def prep_status(request: web.Request) -> web.Response:
+    local_only(request)
+    return web.json_response(request.app["party"].prep_state())
+
+
+async def prep_search(request: web.Request) -> web.Response:
+    """Les vidéos trouvées pour une ligne de la liste, comme pour une recherche de téléphone (même tri), les
+    six premières : la page propose la première dont le titre porte celui de la chanson, à défaut la première.
+    `ready` : déjà prête dans le cache ; `listed` : déjà dans la liste ; `match` : son titre porte celui de la
+    ligne ; `wait` : YouTube bloque pour l'instant, elle attendra dans la liste."""
+    party: Party = request.app["party"]
+    data = await prep_body(request)
+    q = text(data.get("q"), 100)
+    if not q:
+        raise web.HTTPBadRequest(text="ligne vide")
+    artist, track = prep_names(q)
+    try:
+        async with party.search_lock:   # une recherche de vidéos à la fois, téléphones compris
+            found = await asyncio.get_running_loop().run_in_executor(None, sources.search_all, q, False)
+    except Exception as e:  # ni YouTube ni Rutube n'ont répondu
+        log.warning("recherche « %s » (liste de préparation) : %s", q, e)
+        return web.json_response({"q": q, "items": [], "error": "La recherche a échoué."})
+    listed, items = {it["id"] for it in party.prep if it["status"] != "error"}, []
+    for it in found:
+        dur = it.get("duration")
+        if isinstance(dur, (int, float)) and dur > MAX_DURATION:
+            continue
+        title = text(it.get("title"), 150) or it["id"]
+        mode = "asis" if processing.looks_karaoke(title) else "kara"
+        items.append({"id": it["id"], "title": title, "duration": dur if isinstance(dur, (int, float)) else None,
+                      "src": it.get("src"), "channel": text(it.get("channel"), 60), "mode": mode,
+                      "ready": song_ready(it["id"], mode), "listed": it["id"] in listed,
+                      "match": bool(track and processing.title_match(track, title)),
+                      "wait": bool(it.get("blocked"))})
+        if len(items) == 6:
+            break
+    return web.json_response({"q": q, "items": items, "artist": artist, "track": track})
+
+
+async def prep_deezer(request: web.Request) -> web.Response:
+    """Les chansons d'une playlist ou d'un album publics de Deezer, pour remplir la liste (deezer.playlist)."""
+    data = await prep_body(request)
+    try:
+        got = await asyncio.get_running_loop().run_in_executor(None, deezer.playlist, text(data.get("url"), 300))
+    except ValueError as e:
+        return web.json_response({"error": str(e)})
+    return web.json_response(got)
+
+
+async def prep_change(request: web.Request) -> web.Response:
+    """Ce que la page change dans la liste de préparation : `do` = add (songs), remove (pid), retry (pid : une
+    chanson en échec repart), clear (retire les chansons prêtes) ou pause (on). Rend la liste, et `note`."""
+    party: Party = request.app["party"]
+    data = await prep_body(request)
+    do, note = data.get("do"), ""
+    it = next((it for it in party.prep if it["pid"] == data.get("pid")), None)
+    if do == "add":
+        note = party.prep_add(data.get("songs"))
+    elif do == "remove" and it is not None:
+        party.prep.remove(it)   # si elle est en cours, son étape va au bout : le fichier reste dans le cache
+    elif do == "retry" and it is not None and it["status"] == "error":
+        it.update(status="preparing", stage="download", step="en attente")
+        it.pop("separating", None)
+        it.pop("retry_at", None)
+    elif do == "clear":
+        party.prep = [it for it in party.prep if it["status"] != "ready"]
+    elif do == "pause":
+        party.prep_paused = data.get("on") is True
+        log.info("liste de préparation %s", "suspendue" if party.prep_paused else "reprise")
+    elif do not in ("remove", "retry"):
+        raise web.HTTPBadRequest(text="action inconnue")
+    party.save_prep()
+    party.wake_downloader.set()
+    party.wake_separator.set()
+    return web.json_response({**party.prep_state(), "note": note})
 
 
 def pick_room(forced: str | None) -> str:
@@ -1365,17 +1961,20 @@ def main() -> None:
     ap.add_argument("--token-file", type=Path, default=TOKEN_FILE, help="fichier du secret partagé avec le relais")
     ap.add_argument("--amp", default="auto", help="ampli HEOS : auto (le chercher sur le réseau), non, ou "
                                                   "hôte[:port] pour les essais")
+    ap.add_argument("--journal", default=str(LOG_DIR), help="dossier du journal (un fichier par jour) ; « non » "
+                                                            "pour n'écrire que dans la fenêtre")
     args = ap.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
+    setup_logging(None if args.journal == "non" else Path(args.journal))
+    log.info("démarrage : processus %d, port %d, Python %s, code du %s", os.getpid(), args.port,
+             sys.version.split()[0], time.strftime("%Y-%m-%d %H:%M", time.localtime(max(
+                 p.stat().st_mtime for p in (*APP_DIR.glob("*.py"), STATIC / "tv.html") if p.exists()))))
 
     CACHE.mkdir(exist_ok=True)
     token = args.token_file.read_text().strip()
-    if sys.platform == "win32":
-        # Priorité « inférieure à la normale » : Demucs ne doit pas faire saccader la vidéo dans Chrome.
-        import ctypes
-        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x4000)
+    set_priority("basse")   # « inférieure à la normale » ; remontée le temps de préparer une chanson (tune_priority)
     party = Party(pick_room(args.room), args.relay)
     party.restore()
+    party.restore_prep()
 
     app = web.Application()
     app["party"] = party
@@ -1388,12 +1987,18 @@ def main() -> None:
     app.router.add_get("/qr.svg", qr_svg)
     app.router.add_get("/media/{name}", media)
     app.router.add_get("/healthz", healthz)
+    app.router.add_get("/preparer", prep_page)
+    app.router.add_get("/preparer/etat", prep_status)
+    app.router.add_post("/preparer/chercher", prep_search)
+    app.router.add_post("/preparer/deezer", prep_deezer)
+    app.router.add_post("/preparer/liste", prep_change)
 
     async def background(app):
+        party.repick()   # file reprise alors que l'appli de la TV avait la main : arme la fin de son attente
         tasks = [asyncio.create_task(relay_client(party, token)), asyncio.create_task(downloader(party)),
                  asyncio.create_task(separator(party)), asyncio.create_task(refiner(party)),
                  asyncio.create_task(youtube_watch()), asyncio.create_task(level_restored(party)),
-                 asyncio.create_task(leveller(party))]
+                 asyncio.create_task(leveller(party)), asyncio.create_task(party.refresh_catalog())]
         if args.amp != "non" and not AMP_OFF_FILE.exists():
             host, _, port = ("", "", "") if args.amp == "auto" else args.amp.partition(":")
             party.amp = heos.Amp(None if host else AMP_MEMO, party.on_amp_change, max_level=amp_max(), step=AMP_STEP,

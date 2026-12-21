@@ -201,8 +201,8 @@
   try { fresh = !sessionStorage.getItem("rechargee"); sessionStorage.removeItem("rechargee"); } catch (e) {}
 
   function connect() {
-    // embed=1 : cet écran sait faire la lecture directe
-    ws = new WebSocket(`ws://${location.host}/ws/tv?embed=1${fresh ? "&fresh=1" : ""}`);
+    // embed=1 : cet écran sait faire la lecture directe ; ctl=1 : il applique les réglages des téléphones (onCtl)
+    ws = new WebSocket(`ws://${location.host}/ws/tv?embed=1&ctl=1${fresh ? "&fresh=1" : ""}`);
     fresh = false;
     ws.onopen = () => {
       setStatus("");
@@ -212,7 +212,7 @@
     ws.onmessage = (ev) => {
       const m = JSON.parse(ev.data);
       if (m.t === "state") onState(m); else if (m.t === "toast") toast(m.text); else if (m.t === "lyrics") onLyrics(m);
-      else if (m.t === "listen") onListen(m);
+      else if (m.t === "listen") onListen(m); else if (m.t === "ctl") onCtl(m);
     };
     ws.onclose = () => { setStatus("Appli karaoké arrêtée ? Reconnexion…"); setVeille(""); setTimeout(connect, 2000); };
   }
@@ -398,6 +398,23 @@
   function togglePause() {
     if (ytPlayer && ytPlayer.playVideo) { ytPlaying ? ytPlayer.pauseVideo() : ytPlayer.playVideo(); }
     else if (video.getAttribute("src")) video.paused ? video.play() : video.pause();
+  }
+  // Réglage demandé par un téléphone (message `ctl` de l'appli : pause, niveau de voix, décalage des paroles) :
+  // le même geste que la touche de cet écran, avec le prénom de qui l'a demandé dans le message affiché.
+  function onCtl(m) {
+    if (m.qid !== currentQid) return;  // la chanson a changé entre-temps
+    if (!clock) { toast("La chanson n'a pas encore commencé"); return; }  // écran « Au micro »
+    const who = m.by ? ` (${m.by})` : "";
+    if (m.do === "pause") {
+      const playing = ytPlayer && ytPlayer.playVideo ? ytPlaying : !video.paused;
+      togglePause();
+      toast((playing ? "⏸ Pause" : "▶ Reprise") + who);
+    } else if (m.do === "voice" || m.do === "lyrics") {
+      $("toast").textContent = "";
+      if (m.do === "voice") shiftVoice(m.dir > 0 ? 1 : -1); else shiftLyrics(m.dir > 0 ? 0.25 : -0.25);
+      // le réglage a dit ce qu'il a fait ; s'il n'a rien dit, c'est qu'il n'y a pas de paroles à décaler
+      if ($("toast").textContent) $("toast").textContent += who; else toast("Pas de paroles à décaler" + who);
+    }
   }
 
   // ---------- paroles ----------

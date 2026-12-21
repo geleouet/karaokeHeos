@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#14101f">
+<title>Karaoké · préparer une soirée</title>
+<style>
+  :root {
+    --bg: #14101f; --panel: #1f1930; --panel2: #2a2240; --text: #f3eefc; --line: #3a3157;
+    --muted: #a99fc2; --accent: #ff4f8b; --accent2: #ffb347; --ok: #4fd18b; --err: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { padding: 22px 24px 6px; max-width: 900px; margin: 0 auto; }
+  header h1 { margin: 0; font-size: 24px; letter-spacing: .3px; }
+  header h1 span { color: var(--accent); }
+  header p { margin: 6px 0 0; color: var(--muted); font-size: 14px; max-width: 70ch; }
+  main { padding: 0 24px 60px; max-width: 900px; margin: 0 auto; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); margin: 28px 0 8px; }
+  h2 b { color: var(--accent2); font-weight: 700; margin-right: 6px; }
+  .hint { color: var(--muted); font-size: 13px; margin: 0 0 10px; }
+  form, .row { display: flex; gap: 10px; align-items: center; margin: 0 0 10px; flex-wrap: wrap; }
+  input[type=text], textarea, select { color: var(--text); background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; outline: none; font: inherit; }
+  input[type=text] { flex: 1; min-width: 240px; padding: 10px 12px; }
+  textarea { display: block; width: 100%; padding: 10px 12px; resize: vertical; min-height: 150px; line-height: 1.5; }
+  select { width: 100%; min-width: 0; padding: 6px 8px; font-size: 14px; }
+  input:focus, textarea:focus, select:focus { border-color: var(--accent); }
+  button { padding: 10px 16px; font: inherit; font-size: 15px; font-weight: 600; color: #fff; background: var(--accent);
+    border: 0; border-radius: 10px; cursor: pointer; }
+  button.ghost { background: var(--panel2); color: var(--text); }
+  button.small { padding: 6px 10px; font-size: 13px; }
+  button:disabled { opacity: .45; cursor: default; }
+  button:focus-visible, input[type=checkbox]:focus-visible { outline: 2px solid var(--accent2); outline-offset: 2px; }
+  ul { list-style: none; margin: 0 0 12px; padding: 0; }
+  li.item { display: flex; align-items: center; gap: 12px; padding: 9px 12px; margin-bottom: 6px;
+    background: var(--panel); border-radius: 10px; }
+  li.item input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
+  li.item .meta { flex: 1; min-width: 0; }
+  li.item .t { font-weight: 600; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  li.item .s { color: var(--muted); font-size: 13px; margin-top: 3px; overflow-wrap: anywhere; }
+  li.item.off .t { color: var(--muted); font-weight: 500; }
+  .status { flex: none; font-size: 12px; padding: 2px 9px; border-radius: 999px; background: var(--panel2);
+    color: var(--muted); white-space: nowrap; }
+  .status.ready { color: var(--ok); } .status.error { color: var(--err); } .status.warn { color: var(--accent2); }
+  .status.work { color: var(--text); }
+  .banner { margin: 0 0 10px; padding: 9px 12px; border-radius: 10px; background: var(--panel2); color: var(--muted);
+    font-size: 14px; }
+  .empty { color: var(--muted); font-size: 14px; padding: 6px 2px; }
+  #prepSum { font-size: 15px; margin-right: auto; }
+  #prepSum b { color: var(--ok); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Karaoké <span>· préparer une soirée</span></h1>
+  <p>Les chansons de cette liste sont téléchargées et traitées à l'avance, quand aucune chanson de la soirée
+    n'attend. Le jour venu, elles démarrent sans attente : les téléphones les trouvent dans leurs « chansons déjà
+    prêtes ».</p>
+</header>
+<main>
+  <h2><b>1</b>La liste</h2>
+  <p class="hint">Une chanson par ligne, « artiste - titre ». Ou l'adresse d'une playlist ou d'un album publics de
+    Deezer, qui remplit la liste.</p>
+  <form id="dzForm">
+    <input type="text" id="dzUrl" placeholder="https://www.deezer.com/fr/playlist/…" autocomplete="off"
+           aria-label="Adresse d'une playlist Deezer">
+    <button class="ghost" id="dzBtn" type="submit">Lire la playlist</button>
+  </form>
+  <p class="hint" id="dzNote" hidden></p>
+  <textarea id="lines" rows="7" spellcheck="false" aria-label="Chansons, une par ligne"
+            placeholder="Zoé Clauzure - Ma place&#10;Queen - We Are The Champions"></textarea>
+  <div class="row" style="margin-top: 10px">
+    <button id="findBtn" type="button">Chercher les vidéos</button>
+    <button class="ghost" id="stopBtn" type="button" hidden>Arrêter</button>
+    <span class="hint" id="findNote" style="margin: 0"></span>
+  </div>
+
+  <section id="foundBox" hidden>
+    <h2><b>2</b>Les vidéos trouvées</h2>
+    <p class="hint">Regarde le choix de chaque ligne avant de lancer : la première vidéo proposée n'est pas toujours
+      la bonne version. Une ligne décochée n'est pas préparée.</p>
+    <ul id="found"></ul>
+    <div class="row">
+      <button id="addBtn" type="button" disabled>Préparer</button>
+      <span class="hint" id="addNote" style="margin: 0"></span>
+    </div>
+  </section>
+
+  <h2><b>3</b>La préparation</h2>
+  <div class="row">
+    <span id="prepSum"></span>
+    <button class="ghost small" id="pauseBtn" type="button" hidden>Suspendre</button>
+    <button class="ghost small" id="clearBtn" type="button" hidden>Retirer les prêtes</button>
+  </div>
+  <div class="banner" id="prepWhy" hidden></div>
+  <ul id="prep"></ul>
+  <div class="empty" id="prepEmpty">Aucune chanson dans la liste de préparation.</div>
+</main>
+<script>
+(() => {
+  "use strict";
+  const $ = id => document.getElementById(id);
+  const el = (tag, cls, txt) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (txt != null) e.textContent = txt;
+    return e;
+  };
+  const mmss = s => typeof s === "number" ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}` : "";
+  const SRC = {rutube: "Rutube", youtube: "YouTube"};
+  const plural = (n, one, many) => `${n} ${n > 1 ? many : one}`;
+
+  async function post(path, body) {
+    const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    if (!r.ok) throw new Error(`réponse ${r.status}`);
+    return r.json();
+  }
+
+  // ---------- 1. la liste ----------
+  $("dzForm").addEventListener("submit", async ev => {
+    ev.preventDefault();
+    const url = $("dzUrl").value.trim();
+    if (!url) return;
+    $("dzBtn").disabled = true;
+    $("dzNote").hidden = false;
+    $("dzNote").textContent = "Lecture de la playlist…";
+    try {
+      const got = await post("/preparer/deezer", {url});
+      if (got.error) {
+        $("dzNote").textContent = got.error;
+      } else {
+        const have = new Set($("lines").value.split("\n").map(s => s.trim().toLowerCase()).filter(Boolean));
+        const more = got.tracks.map(t => `${t.artist} - ${t.title}`).filter(s => !have.has(s.toLowerCase()));
+        const before = $("lines").value.replace(/\s+$/, "");
+        $("lines").value = (before ? before + "\n" : "") + more.join("\n");
+        $("dzNote").textContent = `${plural(got.tracks.length, "chanson lue", "chansons lues")} dans « ${got.title} »`
+          + (got.total > got.tracks.length ? ` (sur ${got.total})` : "")
+          + (more.length < got.tracks.length ? `, ${plural(more.length, "ajoutée", "ajoutées")} à la liste.` : ".");
+        $("dzUrl").value = "";
+      }
+    } catch (e) {
+      $("dzNote").textContent = "L'appli n'a pas répondu.";
+    }
+    $("dzBtn").disabled = false;
+  });
+
+  // ---------- 2. les vidéos trouvées ----------
+  let rows = [], searching = false, stop = false;
+
+  function pickFor(row) {
+    // la première vidéo dont le titre porte celui de la chanson (et que YouTube ne retient pas), à défaut la première
+    let i = row.items.findIndex(it => it.match && !it.wait);
+    if (i < 0) i = row.items.findIndex(it => it.match);
+    return i < 0 && row.items.length ? 0 : i;
+  }
+
+  function badge(row) {
+    const it = row.items[row.pick];
+    if (row.state === "todo") return ["", ""];
+    if (row.state === "searching") return ["recherche…", "work"];
+    if (row.state === "error" || row.error) return [row.error || "recherche impossible", "error"];
+    if (!it) return ["aucune vidéo", "error"];
+    if (it.ready) return ["déjà prête", "ready"];
+    if (it.listed) return ["déjà dans la liste", "ready"];
+    if (it.wait) return ["attendra YouTube", "warn"];
+    if (row.track && !it.match) return ["titre différent : à vérifier", "warn"];
+    return [it.mode === "asis" ? "vidéo karaoké" : "voix à retirer", ""];
+  }
+
+  function paintRow(row) {
+    const li = row.li, it = row.items[row.pick];
+    const [txt, cls] = badge(row);
+    li.classList.toggle("off", !row.on);
+    row.box.checked = row.on;
+    row.box.disabled = !it || it.ready || it.listed;
+    row.tag.textContent = txt;
+    row.tag.className = "status " + cls;
+    row.tag.hidden = !txt;
+  }
+
+  function fillRow(row) {
+    row.sel.textContent = "";
+    row.items.forEach((it, i) => {
+      const bits = [it.title, mmss(it.duration), SRC[it.src] || it.src, it.channel];
+      if (it.mode === "asis") bits.push("vidéo karaoké");
+      if (it.ready) bits.push("déjà prête");
+      const o = el("option", "", bits.filter(Boolean).join(" · "));
+      o.value = String(i);
+      row.sel.append(o);
+    });
+    row.sel.hidden = !row.items.length;
+    if (row.pick >= 0) row.sel.value = String(row.pick);
+    paintRow(row);
+  }
+
+  function newRow(q) {
+    const row = {q, state: "todo", items: [], pick: -1, on: false, error: "", artist: "", track: ""};
+    row.li = el("li", "item off");
+    row.box = el("input");
+    row.box.type = "checkbox";
+    row.box.disabled = true;
+    row.box.setAttribute("aria-label", `Préparer ${q}`);
+    const meta = el("div", "meta");
+    row.sel = el("select");
+    row.sel.hidden = true;
+    row.sel.setAttribute("aria-label", `Vidéo pour ${q}`);
+    const s = el("div", "s");
+    s.append(row.sel);
+    meta.append(el("div", "t", q), s);
+    row.tag = el("span", "status");
+    row.tag.hidden = true;
+    row.li.append(row.box, meta, row.tag);
+    row.box.addEventListener("change", () => { row.on = row.box.checked; paintRow(row); count(); });
+    row.sel.addEventListener("change", () => {
+      row.pick = Number(row.sel.value);
+      const it = row.items[row.pick];
+      row.on = !!it && !it.ready && !it.listed;
+      paintRow(row);
+      count();
+    });
+    return row;
+  }
+
+  function count() {
+    const n = rows.filter(r => r.on && r.items[r.pick]).length;
+    $("addBtn").disabled = !n;
+    $("addBtn").textContent = n ? `Préparer ${plural(n, "chanson", "chansons")}` : "Préparer";
+  }
+
+  $("findBtn").addEventListener("click", async () => {
+    if (searching) return;
+    const lines = [...new Set($("lines").value.split("\n").map(s => s.trim().replace(/\s+/g, " ")).filter(Boolean))];
+    if (!lines.length) { $("findNote").textContent = "La liste est vide."; return; }
+    rows = lines.slice(0, 100).map(newRow);
+    $("found").textContent = "";
+    $("found").append(...rows.map(r => r.li));
+    $("foundBox").hidden = false;
+    $("addNote").textContent = "";
+    searching = true;
+    stop = false;
+    $("findBtn").disabled = true;
+    $("stopBtn").hidden = false;
+    count();
+    let done = 0;
+    for (const row of rows) {
+      if (stop) break;
+      row.state = "searching";
+      paintRow(row);
+      $("findNote").textContent = `Recherche ${done + 1} sur ${rows.length}…`;
+      try {
+        const got = await post("/preparer/chercher", {q: row.q});
+        row.items = got.items || [];
+        row.artist = got.artist || "";
+        row.track = got.track || "";
+        row.error = got.error || "";
+        row.pick = pickFor(row);
+        const it = row.items[row.pick];
+        row.on = !!it && !it.ready && !it.listed;
+        row.state = "done";
+      } catch (e) {
+        row.state = "error";
+        row.error = "l'appli n'a pas répondu";
+      }
+      fillRow(row);
+      count();
+      done++;
+    }
+    searching = false;
+    $("findBtn").disabled = false;
+    $("stopBtn").hidden = true;
+    const none = rows.filter(r => r.state === "done" && !r.items.length).length;
+    $("findNote").textContent = (stop ? `Arrêtée après ${plural(done, "ligne", "lignes")}` : `${plural(done, "ligne cherchée", "lignes cherchées")}`)
+      + (lines.length > 100 ? ", les 100 premières seulement" : "") + (none ? `, ${none} sans vidéo` : "") + ".";
+  });
+  $("stopBtn").addEventListener("click", () => { stop = true; $("stopBtn").hidden = true; });
+
+  $("addBtn").addEventListener("click", async () => {
+    const chosen = rows.filter(r => r.on && r.items[r.pick]);
+    if (!chosen.length) return;
+    $("addBtn").disabled = true;
+    try {
+      const got = await post("/preparer/liste", {do: "add", songs: chosen.map(r => {
+        const it = r.items[r.pick];
+        return {id: it.id, title: it.title, duration: it.duration, artist: r.artist, track: r.track};
+      })});
+      $("addNote").textContent = got.note || "";
+      for (const r of chosen) { r.on = false; paintRow(r); }
+      paintPrep(got);   // les lignes entrées dans la liste y passent à « déjà dans la liste »
+    } catch (e) {
+      $("addNote").textContent = "L'appli n'a pas répondu : rien n'a été ajouté.";
+    }
+    count();
+  });
+
+  // ---------- 3. la préparation ----------
+  const prepRows = new Map();   // pid -> {li, t, s, tag, retry}
+
+  function prepRow(it) {
+    const r = {li: el("li", "item"), t: el("div", "t"), s: el("div", "s"), tag: el("span", "status"),
+               retry: el("button", "ghost small", "Réessayer"), drop: el("button", "ghost small", "Retirer")};
+    const meta = el("div", "meta");
+    meta.append(r.t, r.s);
+    for (const [b, what] of [[r.retry, "retry"], [r.drop, "remove"]]) {
+      b.type = "button";
+      b.dataset.do = what;
+      b.dataset.pid = String(it.pid);
+    }
+    r.li.append(meta, r.tag, r.retry, r.drop);
+    return r;
+  }
+
+  function paintPrep(state) {
+    const items = state.items || [], seen = new Set();
+    let ready = 0, failed = 0;
+    items.forEach((it, i) => {
+      seen.add(it.pid);
+      let r = prepRows.get(it.pid);
+      if (!r) { r = prepRow(it); prepRows.set(it.pid, r); }
+      if ($("prep").children[i] !== r.li) $("prep").insertBefore(r.li, $("prep").children[i] || null);
+      const bits = [SRC[it.src] || it.src, mmss(it.duration)];
+      let txt, cls = "";
+      if (it.status === "ready") {
+        ready++;
+        txt = it.step ? `prête · ${it.step}` : "prête";
+        cls = "ready";
+        if (it.took) bits.push(`préparée en ${it.took} s`);
+      } else if (it.status === "error") {
+        failed++;
+        txt = "échec";
+        cls = "error";
+        if (it.step) bits.push(it.step);
+      } else {
+        const active = it.step && !it.step.startsWith("en attente");
+        txt = (it.step || "en attente") + (active && it.eta_in ? ` · ~${it.eta_in < 90 ? it.eta_in + " s" : Math.round(it.eta_in / 60) + " min"}` : "");
+        cls = active ? "work" : "";
+      }
+      r.t.textContent = it.title;
+      r.t.title = it.title;
+      r.s.textContent = bits.filter(Boolean).join(" · ");
+      r.tag.textContent = txt;
+      r.tag.className = "status " + cls;
+      r.retry.hidden = it.status !== "error";
+      r.drop.setAttribute("aria-label", `Retirer ${it.title}`);
+    });
+    for (const [pid, r] of prepRows) if (!seen.has(pid)) { r.li.remove(); prepRows.delete(pid); }
+    // les vidéos trouvées suivent la liste : « déjà dans la liste » tant qu'elle s'y prépare, « déjà prête » ensuite
+    const live = new Map(items.map(it => [it.id, it.status]));
+    for (const row of rows) {
+      let moved = false;
+      for (const it of row.items) {
+        const listed = live.get(it.id) === "preparing", done = it.ready || live.get(it.id) === "ready";
+        if (listed !== !!it.listed || done !== !!it.ready) { it.listed = listed; it.ready = done; moved = true; }
+      }
+      if (moved) fillRow(row);
+    }
+    const todo = items.length - ready - failed;
+    $("prepEmpty").hidden = items.length > 0;
+    $("prepSum").textContent = "";
+    if (items.length) {
+      const b = el("b", "", plural(ready, "prête", "prêtes"));
+      const min = Math.max(1, Math.round((state.left_s || 0) / 60));
+      $("prepSum").append(b, ` sur ${items.length}` + (failed ? ` · ${plural(failed, "échec", "échecs")}` : "")
+        + (todo ? ` · reste environ ${min} min${state.remote ? "" : " (calcul sur ce poste)"}` : ""));
+    }
+    $("pauseBtn").hidden = !todo && !state.paused;
+    $("pauseBtn").textContent = state.paused ? "Reprendre" : "Suspendre";
+    $("pauseBtn").dataset.on = state.paused ? "0" : "1";
+    $("clearBtn").hidden = !ready;
+    const why = state.paused ? "Préparation suspendue."
+      : todo && state.party ? "Une chanson de la soirée se prépare : la liste attend son tour."
+      : todo && state.youtube_blocked ? "YouTube bloque les téléchargements pour l'instant : ses chansons attendent, celles de Rutube passent."
+      : "";
+    $("prepWhy").textContent = why;
+    $("prepWhy").hidden = !why;
+  }
+
+  async function change(body) {
+    try { paintPrep(await post("/preparer/liste", body)); } catch (e) { /* le prochain rafraîchissement dira où on en est */ }
+  }
+  $("prep").addEventListener("click", ev => {
+    const b = ev.target.closest("button[data-do]");
+    if (b) change({do: b.dataset.do, pid: Number(b.dataset.pid)});
+  });
+  $("pauseBtn").addEventListener("click", () => change({do: "pause", on: $("pauseBtn").dataset.on === "1"}));
+  $("clearBtn").addEventListener("click", () => change({do: "clear"}));
+
+  let lost = false;
+  async function refresh() {
+    if (document.visibilityState !== "visible") return;
+    try {
+      const r = await fetch("/preparer/etat");
+      if (!r.ok) throw new Error(String(r.status));
+      paintPrep(await r.json());
+      lost = false;
+    } catch (e) {
+      if (!lost) { $("prepWhy").textContent = "L'appli ne répond pas : la liste affichée n'est plus à jour."; $("prepWhy").hidden = false; }
+      lost = true;
+    }
+  }
+  refresh();
+  setInterval(refresh, 2000);
+  document.addEventListener("visibilitychange", refresh);
+})();
+</script>
+</body>
+</html>

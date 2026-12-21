@@ -56,6 +56,8 @@ _files_lock = threading.Lock()   # tenu le temps de lire ensemble deux fichiers 
 #                        en moins, la documentation de Demucs le donne pour sans effet audible)
 #   ouvriers = 2         tranches de Demucs calculées en même temps, les fils partagés entre elles (défaut 0 : une)
 #   niveau = -16         niveau sonore commun des chansons, en LUFS (défaut LEVEL_TARGET ; 0 : pas de mise à niveau)
+#   priorite = 1         1 (défaut) : priorité normale le temps de préparer une chanson de la soirée, basse pour le
+#                        travail de fond ; 0 : toujours en priorité basse (karaoke.Party.tune_priority)
 # Chaque retrait de voix ajoute une ligne à karaoke\calcul-temps.txt (secondes de calcul par seconde de musique et
 # réglages du moment) : de quoi comparer deux réglages sur de vraies chansons, en changeant le fichier entre deux.
 TUNING_FILE = Path(__file__).resolve().parent.parent / "calcul.txt"
@@ -141,13 +143,13 @@ def _remote_call(base: str, method: str, path: str, body: bytes | None = None, k
         return e.code, e.read()
 
 
-def _flac(wav: np.ndarray) -> bytes:
-    """Le son (c, n) en FLAC 16 bits. Écrit dans un fichier, pas dans un tube : l'en-tête porte alors le nombre
-    d'échantillons, que certains lecteurs exigent."""
+def _flac(wav: np.ndarray, rate: int = SR) -> bytes:
+    """Le son (c, n) à `rate` Hz en FLAC 16 bits. Écrit dans un fichier, pas dans un tube : l'en-tête porte alors
+    le nombre d'échantillons, que certains lecteurs exigent."""
     import tempfile
     with tempfile.TemporaryDirectory(prefix="karaoke-") as tmp:
         out = Path(tmp) / "son.flac"
-        cmd = ["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ar", str(SR), "-ac", str(wav.shape[0]), "-i", "-",
+        cmd = ["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ar", str(rate), "-ac", str(wav.shape[0]), "-i", "-",
                "-c:a", "flac", "-sample_fmt", "s16", str(out)]
         subprocess.run(cmd, input=np.ascontiguousarray(wav.T, np.float32).tobytes(), capture_output=True, check=True)
         return out.read_bytes()
@@ -174,26 +176,35 @@ def _json(body: bytes) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _remote_job(base: str, flac: bytes, music: float, overlap: float) -> tuple[bytes, dict]:
-    """Le contrat avec le serveur (celui que la session du serveur Voxtral a donné le 2026-12-21) : demande la
-    séparation en envoyant le son, attend, rend (FLAC à 4 canaux, résultat du job).
-      GET  /karaoke/health                       → {accepting, busy, queue, eta_s…} ; `accepting` faux : calcul ici
+class _NotOffered(ConnectionError):
+    """Le serveur de calcul n'annonce pas le calcul demandé : ce n'est ni une panne ni une occupation."""
+
+
+def _remote_job(base: str, flac: bytes, music: float, route: str, need: str | None = None) -> tuple[bytes, dict]:
+    """Le contrat avec le serveur (celui que la session du serveur Voxtral a donné le 2026-12-21) : demande un
+    calcul en envoyant le son à `route`, attend, rend (le fichier du résultat, le résultat du job).
+      GET  /karaoke/health                       → {accepting, busy, queue, eta_s, align…} ; `accepting` faux : calcul ici
       POST /karaoke/separate?overlap=&shifts=&model=   corps = le FLAC → 202 {id, status, eta_s} ; 503 : GPU pris
+      POST /karaoke/align                        corps = la voix seule, FLAC mono 16 kHz → 202, 503 de même ; le
+                                                 serveur ne le fait que si sa santé dit `align` vrai (`need`)
       GET  /karaoke/jobs/{id}                    → {status: QUEUED|RUNNING|DONE|ERROR|CANCELLED, eta_s, result}
-      GET  /karaoke/jobs/{id}/file               → FLAC 16 bits à 4 canaux : voix G D, accompagnement G D
+      GET  /karaoke/jobs/{id}/file               → séparation : FLAC 16 bits à 4 canaux, voix G D, accompagnement
+                                                 G D ; alignement : tableau .npy des émissions (remote_emissions)
       DELETE /karaoke/jobs/{id}                  → annule
     ConnectionError quand le serveur est injoignable, occupé, ou que sa file est trop longue : rien n'est perdu, on
-    redemandera à la chanson suivante. Toute autre erreur est un échec du serveur."""
+    redemandera à la chanson suivante (_NotOffered : il ne fait pas ce calcul). Toute autre erreur est un échec
+    du serveur."""
     try:
         code, body = _remote_call(base, "GET", "/karaoke/health", timeout=2.0)
     except OSError as e:
         raise ConnectionError(f"injoignable ({e})") from None
     health = _json(body) if code == 200 else {}
+    if code == 200 and need and health.get(need) is not True:
+        raise _NotOffered(f"le serveur n'annonce pas « {need} »")
     if code != 200 or not health.get("accepting"):
         raise ConnectionError(f"indisponible (santé {code} : {str(health.get('busy') or health.get('status') or '')[:80]})")
     budget = REMOTE_WAIT + music / 4
-    code, body = _remote_call(base, "POST", f"/karaoke/separate?overlap={overlap:g}&shifts=0&model=htdemucs", flac,
-                              "audio/flac", timeout=60.0)
+    code, body = _remote_call(base, "POST", route, flac, "audio/flac", timeout=60.0)
     state = _json(body)
     if code == 503:
         raise ConnectionError(f"occupé ({str(state.get('message') or '')[:80]})")
@@ -265,7 +276,7 @@ def remote_separate(wav: np.ndarray, overlap: float = 0.25) -> tuple[np.ndarray,
         # fichier 16 bits écrête au-delà) puis remultiplier le résultat ne change rien à ce qu'il rend.
         peak = max(1.0, float(np.abs(wav).max()))
         flac = _flac(wav / peak if peak > 1.0 else wav)
-        data, result = _remote_job(base, flac, music, overlap)
+        data, result = _remote_job(base, flac, music, f"/karaoke/separate?overlap={overlap:g}&shifts=0&model=htdemucs")
         stems = _unflac(data, 4)
         if stems.shape[1] != wav.shape[1]:
             raise ValueError(f"{stems.shape[1]} échantillons rendus pour {wav.shape[1]} envoyés")
@@ -360,12 +371,13 @@ def separate_here(wav: np.ndarray, threads: int) -> tuple[np.ndarray, np.ndarray
 AAC = ["-c:a", "aac", "-b:a", "192k", "-aac_pns", "0"]
 
 
-def mux(video_in: Path, audio: np.ndarray, out: Path) -> None:
-    """Remplace la piste son de la vidéo par `audio` (AAC), sans réencoder l'image."""
+def mux(video_in: Path, audio: np.ndarray, out: Path, chain: str | None = None) -> None:
+    """Remplace la piste son de la vidéo par `audio` (AAC), sans réencoder l'image. `chain` : filtres de son
+    appliqués avant l'encodage (le gain de la mise à niveau, voir level_first)."""
     tmp = out.with_suffix(".tmp.mp4")
     cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(video_in),
            "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "-",
-           "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", *AAC,
+           "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", *AAC, *(["-af", chain] if chain else []),
            "-shortest", "-movflags", "+faststart", str(tmp)]
     pcm = np.clip(audio, -1, 1).T.astype(np.float32).tobytes()
     subprocess.run(cmd, input=pcm, capture_output=True, check=True)
@@ -433,12 +445,26 @@ def loudness(path: Path) -> tuple[float, float] | None:
     err = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-vn", "-map", "0:a:0",
                           "-af", "ebur128=peak=true:framelog=verbose", "-f", "null", "-"],
                          capture_output=True, text=True, encoding="utf-8", errors="replace").stderr
+    return _ebur128(err)
+
+
+def _ebur128(err: str) -> tuple[float, float] | None:
+    """(sonie intégrée, crête vraie) lues dans le résumé que le filtre ebur128 de ffmpeg écrit à la fin."""
     tail = err[err.rfind("Summary:"):] if "Summary:" in err else ""
     i = re.search(r"\bI:\s+(-?[\d.]+) LUFS", tail)
     p = re.search(r"\bPeak:\s+(-?[\d.]+) dBFS", tail)
     if not i or float(i.group(1)) < -60:
         return None
     return float(i.group(1)), float(p.group(1)) if p else 0.0
+
+
+def loudness_pcm(audio: np.ndarray) -> tuple[float, float] | None:
+    """Comme loudness, pour un son en mémoire (stéréo 44,1 kHz, forme (2, n)) : la mesure se fait avant
+    d'écrire le moindre fichier, et le gain qui en découle part dans le premier encodage (level_first)."""
+    err = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "-",
+                          "-af", "ebur128=peak=true:framelog=verbose", "-f", "null", "-"],
+                         input=np.clip(audio, -1, 1).T.astype(np.float32).tobytes(), capture_output=True).stderr
+    return _ebur128(err.decode("utf-8", errors="replace"))
 
 
 def _free(path: Path) -> bool:
@@ -646,6 +672,129 @@ def level_song(cache: Path, vid: str, in_use=lambda: False, on_start=lambda: Non
         state.pop("pending")
         _write_json(marker, state)
         return f"{gain:+.1f} dB ({lufs:.1f} → {lufs + gain:.1f} LUFS, {len(parts)} fichiers{how})"
+
+
+def _keep_voice_pcm(lyrics_path: Path, voice: np.ndarray) -> None:
+    """Comme _keep_voice, à partir de la voix seule encore en mémoire (clip moins version karaoké, stéréo
+    44,1 kHz) : ce que le modèle d'alignement entendra, sans aucun bruit de codage. Ramenée en mono 16 kHz par
+    ffmpeg, comme vocals_16k le fait depuis les fichiers."""
+    keep = lyrics_path.with_suffix(".voice.npy")
+    try:
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-f", "f32le", "-ar", str(SR), "-ac", "1", "-i", "-",
+                              "-ar", str(WORD_SR), "-f", "f32le", "-"],
+                             input=voice.mean(0).astype(np.float32).tobytes(), capture_output=True, check=True).stdout
+        tmp = keep.with_name(keep.stem + ".tmp.npy")
+        np.save(tmp, (np.frombuffer(raw, np.float32) / (1 - GUIDE_VOICE)).astype(np.float16))
+        tmp.replace(keep)
+    except Exception as e:  # l'alignement écoutera alors les fichiers encodés
+        log.warning("voix de %s non gardée pour l'alignement : %s", lyrics_path.name, str(e)[:200])
+
+
+def level_first(video: Path, wav: np.ndarray, kara: np.ndarray, out_video: Path,
+                keep_voice: Path | None = None) -> str | None:
+    """Écrit d'emblée au niveau sonore commun la version karaoké d'un clip qui vient d'être traité, et avec elle
+    le clip à 35 % de voix et la voix seule, puis met le clip lui-même à ce niveau. `wav` est le son du clip,
+    `kara` sa version karaoké, tous deux en mémoire. Rend ce qui a été fait ; None si rien ne l'a été (mise à
+    niveau coupée, son muet, fichiers nommés autrement que dans le cache) : l'appelant écrit alors la version
+    karaoké telle quelle, et level_song fera le reste comme avant. Rien n'est laissé à moitié fait : les
+    fichiers ne sont mis en place qu'une fois tous écrits.
+
+    Avant (jusqu'au 2026-12-21), la version karaoké était encodée une première fois, le clip à 35 % et la voix
+    seule étaient tirés du clip et de cette version déjà encodés puis encodés à leur tour, et level_song
+    réencodait le tout pour appliquer le gain : deux encodages pour la version karaoké, trois pertes pour le
+    clip à 35 % et la voix seule. Ici la sonie est mesurée en mémoire sur ce que sera le fichier joué par
+    défaut (le clip à 35 % de voix), et le gain part dans l'encodage : un seul pour chacun des trois. Le clip
+    d'origine garde un réencodage, de fichier à fichier comme dans level_song : son son vient déjà encodé du
+    site. Même mesure, même gain, mêmes filtres et même marque {id}.niveau.json que level_song, qui ne trouve
+    ensuite plus rien à faire.
+
+    `keep_voice` : fichier des paroles de la chanson ; la voix seule y est gardée pour l'alignement mot à mot
+    (_keep_voice_pcm). Seul le clip peut rester à mettre en place (`pending` dans la marque), si un lecteur le
+    tient : level_song s'en charge à son prochain passage."""
+    target = tuning().get("niveau", LEVEL_TARGET)
+    cache, vid = out_video.parent, out_video.name[:-len(".kara.mp4")]
+    if not target or out_video.name != f"{vid}.kara.mp4" or video != cache / f"{vid}.mp4":
+        return None
+    target = float(min(-8.0, max(-30.0, target)))
+    mid_part = f".v{round(MID_VOICE * 100)}.mp4"
+    new = [mid_part, ".kara.mp4", ".voice.m4a"]            # écrits ici pour la première fois
+    tmp = {p: _level_tmp(cache, vid, p) for p in [*new, ".mp4"]}
+    n = min(wav.shape[1], kara.shape[1])
+    wav, kara = wav[:, :n], kara[:, :n]
+    part = (MID_VOICE - GUIDE_VOICE) / (1 - GUIDE_VOICE)   # voir voice_extras : karaoké + part × (clip − karaoké)
+    with _level_lock:
+        mix = kara * (1 - part)
+        mix += part * wav
+        measured = loudness_pcm(mix)
+        if measured is None:
+            return None
+        lufs, peak = measured
+        gain = round(min(LEVEL_UP, max(-LEVEL_DOWN, target - lufs)), 1)
+        if abs(gain) < LEVEL_STEP:
+            gain = 0.0
+        chain = None if not gain else f"volume={gain}dB" + (
+            f",alimiter=limit={LEVEL_CEIL}:level=false:latency=true" if gain > 0 else "")
+        placed = []
+        try:
+            mux(video, mix, tmp[mid_part], chain)
+            mux(video, kara, tmp[".kara.mp4"], chain)
+            np.subtract(wav, kara, out=mix)   # la voix seule : ce que le clip a de plus que sa version karaoké
+            if keep_voice is not None:
+                _keep_voice_pcm(keep_voice, mix)
+            np.clip(mix, -1, 1, out=mix)
+            done = subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "-",
+                                   *AAC, *(["-af", chain] if chain else []), "-movflags", "+faststart",
+                                   str(tmp[".voice.m4a"])], input=mix.T.tobytes(), capture_output=True)
+            if done.returncode:
+                raise RuntimeError(f"ffmpeg : {done.stderr.decode('utf-8', errors='replace').strip()[-300:]}")
+            del mix
+            if gain:   # le clip lui-même, de fichier à fichier comme level_song
+                done = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-map", "0:v:0?", "-c:v", "copy",
+                                       "-map", "0:a:0", *AAC, "-af", chain, "-movflags", "+faststart", str(tmp[".mp4"])],
+                                      capture_output=True, text=True, encoding="utf-8", errors="replace")
+                if done.returncode:
+                    raise RuntimeError(f"ffmpeg : {done.stderr.strip()[-300:]}")
+            for p in new:   # des fichiers neufs, que personne ne lit encore ; un antivirus peut les tenir un instant
+                for attempt in range(10):
+                    try:
+                        tmp[p].replace(cache / f"{vid}{p}")
+                        placed.append(p)
+                        break
+                    except OSError:
+                        if attempt == 9:
+                            raise
+                        time.sleep(0.3)
+        except BaseException:
+            for p in tmp.values():
+                p.unlink(missing_ok=True)
+            for p in placed:
+                (cache / f"{vid}{p}").unlink(missing_ok=True)
+            if keep_voice is not None:
+                keep_voice.with_suffix(".voice.npy").unlink(missing_ok=True)
+            raise
+        marker = cache / f"{vid}.niveau.json"
+        state = {"ref": mid_part, "target": target, "lufs": lufs, "peak": peak, "gain": gain, "total": gain,
+                 "at": time.strftime("%Y-%m-%d %H:%M:%S"), "first": True}   # first : écrite au premier encodage
+        left = []
+        if gain:
+            state["enc"] = LEVEL_ENC
+            _write_json(marker, {**state, "pending": [".mp4"]})
+            left = _level_swap(cache, vid, [".mp4"], lambda: False)
+        # Même date pour les fichiers écrits ici (et pour le clip s'il vient d'être remplacé), comme _level_swap :
+        # karaoke.ensure_audio_extras refait la voix seule et le clip à 35 % dès qu'ils sont plus anciens que le
+        # clip ou sa version karaoké, et ce serait un encodage de plus.
+        now = time.time()
+        for p in [*new, *([".mp4"] if gain and not left else [])]:
+            try:
+                os.utime(cache / f"{vid}{p}", (now, now))
+            except OSError:
+                pass
+        if left:
+            return f"{gain:+.1f} dB ({lufs:.1f} LUFS) dès le premier encodage ; le clip d'origine reste à mettre en place"
+        _write_json(marker, state)
+        if not gain:
+            return f"déjà au niveau ({lufs:.1f} LUFS), un seul encodage"
+        return f"{gain:+.1f} dB ({lufs:.1f} → {lufs + gain:.1f} LUFS) dès le premier encodage"
 
 
 def vocal_activity(vocals: np.ndarray) -> np.ndarray:
@@ -1195,21 +1344,37 @@ def process_clip(video: Path, out_video: Path, out_lyrics: Path, info: dict, thr
     on_step("retrait de la voix")
     wav = decode_audio(video)
     vocals, accomp = separate(wav, threads, lambda: on_step("retrait de la voix, sur ce poste"))
-    mux(video, accomp + GUIDE_VOICE * vocals, out_video)
+    kara = accomp               # la version karaoké : l'accompagnement et un fond de voix, calculée sur place
+    kara += GUIDE_VOICE * vocals
+    del accomp
+    on_step("mixage")
+    said = None
+    try:
+        # Tout de suite au niveau sonore commun, avec le clip à 35 % de voix et la voix seule : un seul encodage.
+        said = level_first(video, wav, kara, out_video, out_lyrics if word_model_ready() else None)
+    except Exception as e:
+        log.warning("%s : mise à niveau dès le premier encodage abandonnée, on écrit comme avant : %s",
+                    out_video.name, str(e)[:300])
+    if said is None:
+        mux(video, kara, out_video)   # level_song et karaoke.ensure_audio_extras feront le reste, comme avant
+    else:
+        log.info("niveau sonore de %s : %s", out_video.name[:-len(".kara.mp4")], said)
     active = vocal_activity(vocals)
     env = voice_envelope(vocals)
     np.save(out_lyrics.with_suffix(".activity.npy"), active)
     np.save(out_lyrics.with_suffix(".env.npy"), env.astype(np.float16))  # pour recaler plus tard sans Demucs
-    del wav, vocals, accomp
+    del wav, vocals, kara
     try:
-        return attach_lyrics(info, active, out_lyrics, on_step, env)
+        lyrics = attach_lyrics(info, active, out_lyrics, on_step, env)
     except Exception:
         # Un calage qui échoue ne doit pas coûter la version karaoké qui vient d'être fabriquée : la chanson
         # passe sans paroles, et « python -I recaler.py --ecrire <id> » les refera sans repasser par Demucs.
         log.exception("paroles de %s non préparées", out_lyrics.name)
         lyrics = {"found": False, "lines": [], "offset": 0.0, "error": True}
         out_lyrics.write_text(json.dumps(lyrics, ensure_ascii=False), encoding="utf-8")
-        return lyrics
+    if not lyrics.get("found"):
+        out_lyrics.with_suffix(".voice.npy").unlink(missing_ok=True)   # pas de paroles : rien à aligner
+    return lyrics
 
 
 def attach_lyrics(info: dict, active: np.ndarray | None, out_lyrics: Path, on_step=lambda s: None,
@@ -1414,6 +1579,74 @@ def word_emissions(wav: np.ndarray, threads: int, stop=None, span: tuple[float, 
         finally:
             del model
             gc.collect()
+    return out
+
+
+_align_off_until = 0.0   # après un échec du serveur de calcul sur un alignement, on ne lui en redemande pas avant
+
+
+def remote_emissions(wav: np.ndarray, span: tuple[float, float] | None = None) -> np.ndarray | None:
+    """Comme word_emissions, calculé par le serveur de calcul de la maison (sa carte graphique écoute un
+    morceau en quelques secondes, contre la moitié de sa durée sur ce poste) ; None : pas de serveur déclaré,
+    serveur qui n'annonce pas ce calcul (`align` dans sa santé), occupé, en panne, ou réponse qui ne convient
+    pas. L'appelant calcule alors sur ce poste : rien ne dépend du serveur.
+
+    La voix part en FLAC mono 16 kHz 16 bits, ramenée à une crête de 0,9 (le modèle ramène de toute façon
+    chaque morceau à un niveau fixe). Le serveur écoute tout le morceau et rend un tableau .npy de forme
+    (tranches, lettres) : mêmes tranches, mêmes lettres dans le même ordre, mêmes log-probabilités que
+    word_emissions. Tout est vérifié à l'arrivée ; `span` est appliqué ici, comme le fait le calcul local."""
+    global _align_off_until
+    base = remote_base()
+    total = (len(wav) - WORD_WIN) // WORD_STRIDE + 1
+    if base is None or total <= 0 or time.monotonic() < _align_off_until:
+        return None
+    music, t0 = len(wav) / WORD_SR, time.monotonic()
+    try:
+        peak = float(np.abs(wav).max())
+        if not peak > 0:
+            return None
+        flac = _flac((wav * (0.9 / peak))[None], WORD_SR)
+        data, result = _remote_job(base, flac, music, "/karaoke/align", "align")
+        import io
+        emis = np.load(io.BytesIO(data), allow_pickle=False)   # un tableau, jamais d'objet Python à reconstruire
+        if emis.shape != (total, len(WORD_LABELS)) or emis.dtype.kind != "f":
+            raise ValueError(f"tableau {emis.dtype} de forme {emis.shape}, attendu {(total, len(WORD_LABELS))}")
+        emis = emis.astype(np.float32)
+        if not np.isfinite(emis).all() or emis.max() > 0.01:
+            raise ValueError("le tableau rendu n'est pas fait de log-probabilités")
+        mass = np.exp(emis[:: max(1, total // 500)].astype(np.float64)).sum(1)   # un sondage de 500 tranches
+        if np.abs(mass - 1).max() > 0.05:
+            raise ValueError("les probabilités d'une tranche ne font pas 1")
+    except _NotOffered:
+        return None
+    except ConnectionError as e:   # rien n'a été calculé : on redemandera à la chanson suivante
+        log.info("alignement sur ce poste, serveur de calcul : %s", e)
+        return None
+    except Exception as e:
+        _align_off_until = time.monotonic() + REMOTE_PAUSE
+        log.warning("alignement sur ce poste, le serveur de calcul a échoué (laissé de côté %d min) : %s",
+                    REMOTE_PAUSE // 60, str(e)[:300])
+        return None
+    out = np.minimum(emis, 0).astype(np.float16)
+    if span is not None:   # hors du passage qui porte des paroles : « rien », à coup sûr, comme word_emissions
+        lo, hi = max(0, int(span[0] * WORD_RATE)), min(total, int(span[1] * WORD_RATE) + 1)
+        keep = out[lo:hi].copy()
+        out[:] = -30.0
+        out[:, 0] = 0
+        out[lo:hi] = keep
+    took = time.monotonic() - t0
+    try:
+        server = float(result.get("compute_s") or result.get("seconds") or 0.0)
+    except (TypeError, ValueError):
+        server = 0.0
+    note = (f"alignement ailleurs {took:.0f} s pour {music:.0f} s de musique ({took / max(music, 1.0):.2f} s par seconde) "
+            f"calcul={server:.0f}s envoi={len(flac) / 1e6:.1f}Mo retour={len(data) / 1e6:.1f}Mo")
+    log.info(note)
+    try:
+        with TIMES_FILE.open("a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {note}\n")
+    except OSError:
+        pass
     return out
 
 
@@ -1792,7 +2025,10 @@ def word_align(original: Path, kara: Path, lyrics_path: Path, threads: int, stop
         wav = np.load(keep).astype(np.float32) if keep.exists() else vocals_16k(original, kara)
         # calage sûr : le modèle n'écoute que le passage qui porte des paroles ; douteux : tout le morceau
         span = None if doubtful else (lines[0]["t"] - 10, min(lines[-1]["end"], len(wav) / WORD_SR) + 10)
-        emis = word_emissions(wav, threads, stop, span)
+        # par le serveur de calcul de la maison s'il le propose et qu'il répond, sinon par ce poste
+        emis = None if stop is not None and stop() else remote_emissions(wav, span)
+        if emis is None:
+            emis = word_emissions(wav, threads, stop, span)
         del wav
         if emis is None:
             return None

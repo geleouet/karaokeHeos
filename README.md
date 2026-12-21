@@ -21,7 +21,9 @@ téléphones ── HTTPS / WebSocket ──> relais (relay/, sur un serveur joi
 ```
 
 - **Téléphone** : la page du relais (`/<CODE>`, quatre lettres affichées en QR code sur l'écran) sert à chercher
-  une chanson, l'ajouter à la file, passer la chanson en cours et régler le volume de l'ampli.
+  une chanson ou à la prendre parmi celles qui sont déjà prêtes, à l'ajouter à la file pour soi ou pour
+  quelqu'un d'autre, à régler la chanson en cours (pause, niveau de la voix, décalage des paroles, passer) et
+  le volume de l'ampli.
 - **Relais** : il ne connaît rien au karaoké, il fait passer les messages entre les téléphones et le PC. Le PC
   n'ouvre aucun port vers Internet.
 - **Appli du PC** : elle tient la file d'attente, prépare les chansons et dit à l'écran quoi jouer.
@@ -40,12 +42,18 @@ téléphones ── HTTPS / WebSocket ──> relais (relay/, sur un serveur joi
 - Ampli HEOS : volume depuis les téléphones (plafonné), et « mode écoute » : quand le karaoké ne joue rien,
   l'écran affiche les paroles du morceau que l'ampli joue.
 - La file est enregistrée : un redémarrage ne la perd pas.
+- Toutes les chansons sont ramenées au même niveau sonore (`niveau` dans `calcul.txt`).
+- Préparation à l'avance : la page `http://127.0.0.1:8765/preparer`, ouverte sur le PC, prend une liste de
+  chansons (« artiste - titre », ou l'adresse d'une playlist publique de Deezer), propose une vidéo pour
+  chacune, puis les télécharge et les traite quand aucune chanson de la soirée n'attend. Le jour venu, elles
+  démarrent sans attente.
+- Journal : un fichier par jour dans `journal/` (30 jours gardés), et `plantage.log` pour un arrêt brutal.
 
 ## Dossiers
 
 | Dossier | Contenu |
 |---|---|
-| `app/` | appli du PC : `karaoke.py` (file, écrans, relais), `sources.py` (recherche et téléchargement), `processing.py` (voix, paroles, calage), `heos.py` (ampli), `deezer.py` (aide à la saisie), `recaler.py` (rejouer le calage sur le cache), `static/tv.html` (écran Chrome), `start.ps1` et `kiosque.ps1` (lancement sur l'écran du PC) |
+| `app/` | appli du PC : `karaoke.py` (file, écrans, relais, liste de préparation), `sources.py` (recherche et téléchargement), `processing.py` (voix, paroles, calage, niveau sonore), `heos.py` (ampli), `deezer.py` (aide à la saisie, lecture d'une playlist), `recaler.py` (rejouer le calage sur le cache), `static/tv.html` (écran Chrome), `static/preparer.html` (préparation à l'avance), `start.ps1` et `kiosque.ps1` (lancement sur l'écran du PC) |
 | `relay/` | relais des téléphones : `relay.py`, pages `static/`, unité systemd `karaoke-relay.service`, blocs nginx `nginx-karaoke.conf`, modèle `relay.env.exemple`, et `README.md` : le serveur en service, comment le remonter |
 | `tv-orsay/` | écran pour TV Samsung « Orsay » (2014) : `widget/` (coquille installée sur la TV), `live/boot.js` (l'écran, rechargé à chaque lancement), `sync_server.py` (serveur du port 80), `start-tv.ps1` et `ecran.ps1` (lancement, choix de l'écran), `sondes/` (mesures du moteur de la TV), `essais/` (banc d'essai sous node) |
 | `src/`, `pom.xml` | première version de 2024, en Java : paroles du morceau joué par l'ampli HEOS. Gardée telle quelle, sans lien avec le reste. |
@@ -106,8 +114,9 @@ paroles et l'affichage sur deux lignes.
 | `sans-tri-llm.txt` | couper le tri des résultats par Gemini |
 
 La clé Gemini se donne par la variable d'environnement `KARAOKE_GEMINI_KEY` (ou `GEMINI_API_KEY`).
-`calcul.txt`, versionné, règle le retrait de la voix (fils d'exécution, recouvrement, niveau sonore).
-`cache/` (chansons), `models/` et `sauvegardes/` ne sont pas versionnés.
+`calcul.txt`, versionné, règle le retrait de la voix (fils d'exécution, recouvrement, niveau sonore, priorité).
+`cache/` (chansons, file d'attente, liste de préparation), `models/`, `sauvegardes/` et `journal/` ne sont pas
+versionnés.
 
 ## Limites connues
 

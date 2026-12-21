@@ -15,6 +15,7 @@ calcul-temps.txt
 # gros fichiers et données d'exécution
 __pycache__/
 cache/
+journal/
 models/
 sauvegardes/
 .venv/

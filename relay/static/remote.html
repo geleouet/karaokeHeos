@@ -11,6 +11,9 @@
     --muted: #a99fc2; --accent: #ff4f8b; --accent2: #ffb347; --ok: #4fd18b; --err: #ff6b6b;
   }
   * { box-sizing: border-box; }
+  /* Un élément « hidden » ne s'affiche jamais : sans cette règle, un « display: flex » plus bas l'emportait, et
+     la barre de l'ampli restait à l'écran, vide, quand aucun ampli n'est relié. */
+  [hidden] { display: none !important; }
   html, body { margin: 0; background: var(--bg); color: var(--text);
     font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   body { padding: env(safe-area-inset-top) 0 calc(env(safe-area-inset-bottom) + 24px); }
@@ -95,6 +98,22 @@
   .amp .bar div { height: 100%; width: 0; background: var(--accent2); border-radius: 3px; transition: width .2s; }
   .amp.muted .bar div { background: var(--muted); }
   .amp button { min-width: 46px; padding: 10px 0; font-size: 17px; }
+  /* Réglages de la chanson en cours (pause, voix, paroles), quand l'écran les prend */
+  .now .actions { flex-wrap: wrap; align-items: center; }
+  .now .lbl { color: #f5c6dc; font-size: 13px; min-width: 96px; }
+  .now .note { color: #f5c6dc; font-size: 12px; margin-top: 8px; }
+  /* « Pour qui ? » : le prénom de qui chantera, quand un téléphone ajoute pour la tablée */
+  .toggle select, .toggle input[type=text] { flex: 1; min-width: 0; width: auto; height: auto; padding: 8px 10px;
+    font-size: 16px; color: var(--text); background: var(--panel); border: 1px solid #3a3157; border-radius: 10px; }
+  .toggle select.other { border-color: var(--accent2); color: var(--accent2); font-weight: 600; }
+  .toggle label { white-space: nowrap; }
+  /* Chansons déjà prêtes sur le PC */
+  #catBtn { width: 100%; margin: 4px 0 10px; text-align: left; }
+  #cat { margin: 0 0 14px; }
+  #cat form { margin: 0 0 8px; }
+  #cat .sorts { display: flex; gap: 6px; margin: 0 0 8px; }
+  #cat .sorts button.on { background: var(--accent); color: #fff; }
+  #catList li.item { padding: 8px 10px; }
   dialog { border: 0; border-radius: 16px; background: var(--panel); color: var(--text); width: min(92vw, 420px); }
   dialog::backdrop { background: #000a; }
   dialog form { flex-direction: column; margin: 0; }
@@ -110,6 +129,7 @@
 </header>
 <main>
   <div class="banner" id="banner">Connexion…</div>
+  <div class="banner err" id="noScreen" hidden>Aucun écran n'est ouvert : les chansons attendent. Ouvre l'appli Karaoké sur la TV, ou l'écran du PC.</div>
   <div id="notices"></div>
 
   <section class="mine" id="mine" hidden>
@@ -122,7 +142,21 @@
     <small>En cours</small>
     <div class="title" id="nowTitle"></div>
     <div class="by" id="nowBy"></div>
-    <div class="actions"><button class="ghost small" id="skip" type="button">Passer ⏭</button></div>
+    <div class="actions">
+      <button class="ghost small" id="skip" type="button">Passer ⏭</button>
+      <button class="ghost small" id="ctlPause" type="button" hidden>⏯ Pause</button>
+    </div>
+    <div class="actions" id="ctlVoice" hidden>
+      <span class="lbl">Voix d'origine</span>
+      <button class="ghost small" id="voiceDown" type="button" title="Moins de voix d'origine">− moins</button>
+      <button class="ghost small" id="voiceUp" type="button" title="Plus de voix d'origine">＋ plus</button>
+    </div>
+    <div class="actions" id="ctlLyr" hidden>
+      <span class="lbl">Paroles</span>
+      <button class="ghost small" id="lyrEarly" type="button" title="Les paroles s'affichent trop tard">◀ plus tôt</button>
+      <button class="ghost small" id="lyrLate" type="button" title="Les paroles s'affichent trop tôt">plus tard ▶</button>
+    </div>
+    <div class="note" id="ctlTv" hidden>Sur la TV, changer la voix coupe le son quelques secondes.</div>
   </section>
 
   <section class="amp" id="amp" hidden>
@@ -139,7 +173,19 @@
   <ul id="suggest" hidden></ul>
   <div class="hint">Une vidéo « караоке » ou « минус » passe telle quelle. Pour un clip original, la voix est retirée et les paroles s'affichent avec la phonétique.</div>
   <label class="toggle"><input type="checkbox" id="keepVoice"> Garder la voix d'origine (pas de traitement)</label>
+  <div class="toggle" id="forRow" title="Le prénom affiché sur la TV quand ce sera le tour de la chanson" hidden>
+    <label for="forSel">🎤 Pour</label>
+    <select id="forSel"></select>
+    <input type="text" id="forInput" maxlength="24" placeholder="Prénom de qui chantera" autocomplete="off" enterkeyhint="done" hidden>
+    <button class="small" id="forOk" type="button" hidden>OK</button>
+  </div>
   <ul id="results"></ul>
+  <button class="ghost" id="catBtn" type="button" hidden></button>
+  <section id="cat" hidden>
+    <form id="catForm" autocomplete="off"><input type="search" id="catQ" placeholder="Filtrer les chansons prêtes…" enterkeyhint="search"></form>
+    <div class="sorts"><button class="ghost small on" id="catAZ" type="button">A → Z</button><button class="ghost small" id="catNew" type="button">Les plus récentes</button></div>
+    <ul id="catList"></ul>
+  </section>
 
   <h2>File d'attente</h2>
   <ul id="queue"><li class="empty">Personne pour l'instant. Lance-toi !</li></ul>
@@ -252,6 +298,7 @@ if (!Element.prototype.replaceChildren) {  // Safari < 14
     name = $("nameInput").value.trim().slice(0, 24) || "Anonyme";
     localStorage.setItem("karaoke.name", name);
     $("whoami").textContent = name;
+    fillFor();
     send({ t: "hello", name, uid });
     if (pendingAdd) setTimeout(() => pendingAdd && send(pendingAdd.msg), 300);  // l'ajout qui attendait le prénom
   });
@@ -280,7 +327,9 @@ if (!Element.prototype.replaceChildren) {  // Safari < 14
   function handle(m) {
     switch (m.t) {
       case "host_offline":
-        hostOnline = false; dot("err"); banner("La TV n'est pas connectée pour l'instant. Patiente, ça revient tout seul.", true); break;
+        hostOnline = false; dot("err"); banner("La TV n'est pas connectée pour l'instant. Patiente, ça revient tout seul.", true);
+        clearTimeout(noScreenTimer); noScreenTimer = null; $("noScreen").hidden = true; break;
+      case "catalog": catItems = Array.isArray(m.items) ? m.items : []; renderCatalog(); break;
       case "state":
         if (!hostOnline) { hostOnline = true; dot("ok"); banner(""); }
         renderState(m); break;
@@ -301,10 +350,31 @@ if (!Element.prototype.replaceChildren) {  // Safari < 14
     }
   }
 
+  let noScreenTimer = null;
   function renderState(s) {
     const now = s.now;
     $("now").hidden = !now;
     if (now) { $("nowTitle").textContent = now.title || ""; $("nowBy").textContent = now.by ? "🎤 " + now.by : ""; }
+    // Réglages de la chanson en cours, quand l'écran qui joue les prend (`ctl`) ; la voix ne se règle que pour
+    // une chanson dont la voix a été retirée.
+    const canCtl = !!(now && s.ctl);
+    $("ctlPause").hidden = $("ctlLyr").hidden = !canCtl;
+    $("ctlVoice").hidden = !(canCtl && now.mode === "kara");
+    // L'appli de la TV change de niveau de voix en changeant de fichier : 4 à 5 s sans son à chaque fois.
+    $("ctlTv").hidden = $("ctlVoice").hidden || s.screen !== "tv";
+    // Aucun écran ouvert : rien ne démarrera. Dit au bout de 6 s seulement, un écran qui se recharge ou se
+    // reconnecte disparaissant une seconde ou deux. « attente » : l'appli attend le retour de l'appli de la TV.
+    if (s.screen) { clearTimeout(noScreenTimer); noScreenTimer = null; $("noScreen").hidden = true; }
+    else if (s.screen === null && !noScreenTimer && $("noScreen").hidden)
+      noScreenTimer = setTimeout(() => { noScreenTimer = null; $("noScreen").hidden = false; }, 6000);
+    // Chansons déjà prêtes : leur nombre, et celles qui sont déjà dans la file (boutons de la liste ouverte).
+    inQueue = new Set((s.queue || []).concat(now ? [now] : []).map((it) => it.id).filter(Boolean));
+    if (typeof s.ready === "number") {  // absent avec une appli du PC d'avant ces nouveautés : rien de tout cela ne s'affiche
+      $("forRow").hidden = false;
+      readyCount = s.ready; catLabel();
+      if (catOpen && catItems && s.ready !== catItems.length && s.ready !== catAsked) { catAsked = s.ready; send({ t: "catalog" }); }
+    }
+    markCatalog();
     renderAmp(s.amp);
     renderMine(s);
     const q = $("queue"); q.replaceChildren();
@@ -331,12 +401,16 @@ if (!Element.prototype.replaceChildren) {  // Safari < 14
   function renderMine(s) {
     const list = $("mineList"); list.replaceChildren();
     const rows = [];
-    if (s.now && s.now.uid === uid) rows.push(["🎤", s.now.title, "c'est ton tour !"]);
+    // Une chanson ajoutée pour quelqu'un d'autre (« Pour ») reste dans cette liste, son prénom devant le titre
+    // (derrière, il disparaissait quand le titre est coupé).
+    const forOther = (it) => it.by && it.by !== name ? it.by : "";
+    const titled = (it) => (forOther(it) ? it.by + " · " : "") + (it.title || "");
+    if (s.now && s.now.uid === uid) rows.push(["🎤", titled(s.now), forOther(s.now) ? `c'est le tour de ${s.now.by} !` : "c'est ton tour !"]);
     const now = Date.now();
     (s.queue || []).forEach((it, i) => {
       if (it.uid !== uid) return;
       const deadline = it.eta_in != null ? now + it.eta_in * 1000 : null;
-      rows.push([String(i + 1), it.title, it, i, deadline]);
+      rows.push([String(i + 1), titled(it), it, i, deadline]);
     });
     $("mine").hidden = !rows.length;
     mineRows = [];
@@ -404,6 +478,7 @@ if (!Element.prototype.replaceChildren) {  // Safari < 14
       b.onclick = () => {
         const msg = { t: "add", id: it.id, title: it.title, channel: it.channel, duration: it.duration, keep_voice: $("keepVoice").checked };
         if (shownHint) { msg.artist = shownHint.artist; msg.track = shownHint.track; }  // chanson choisie dans l'aide à la saisie
+        if (forWho) msg.for = forWho;
         b.disabled = true; b.textContent = "…";
         if (!name) { pendingAdd = { msg, button: b }; askName(); return; }
         sendAdd(msg, b);
@@ -481,6 +556,118 @@ if (!Element.prototype.replaceChildren) {  // Safari < 14
   $("ampDown").addEventListener("click", () => ampDo("down"));
   $("ampMute").addEventListener("click", () => ampDo("mute"));
   $("skip").addEventListener("click", () => send({ t: "skip" }));
+
+  // ---------- réglages de la chanson en cours ----------
+  // Pause, niveau de la voix, décalage des paroles : l'appli les transmet à l'écran qui joue, qui les applique
+  // comme ses propres touches et l'affiche. Les boutons n'apparaissent que si cet écran les prend (`ctl`).
+  let ctlAt = 0;
+  function ctl(what, dir) {
+    if (Date.now() - ctlAt < 250) return;  // l'appli n'en prend pas plus de cinq par seconde
+    ctlAt = Date.now();
+    if (!name) { askName(); return; }
+    send({ t: "ctl", do: what, dir });
+  }
+  $("ctlPause").addEventListener("click", () => ctl("pause", 0));
+  $("voiceDown").addEventListener("click", () => ctl("voice", -1));
+  $("voiceUp").addEventListener("click", () => ctl("voice", 1));
+  $("lyrEarly").addEventListener("click", () => ctl("lyrics", -1));
+  $("lyrLate").addEventListener("click", () => ctl("lyrics", 1));
+
+  // ---------- « Pour qui ? » ----------
+  // Un téléphone ajoute souvent les chansons de toute la tablée : le prénom choisi ici s'affiche sur la TV à la
+  // place de celui du téléphone, jusqu'à ce qu'on revienne à « moi » (ou qu'on recharge la page). Les prénoms
+  // déjà saisis sur ce téléphone restent proposés.
+  let others = [], forWho = "";  // forWho vide : moi
+  try { others = JSON.parse(localStorage.getItem("karaoke.others") || "[]").filter((x) => typeof x === "string" && x).slice(0, 12); } catch (e) {}
+  function fillFor() {
+    const sel = $("forSel"); sel.replaceChildren();
+    const opt = (value, label) => { const o = el("option", null, label); o.value = value; return o; };
+    sel.append(opt("", name ? `moi (${name})` : "moi"));
+    for (const n of others) sel.append(opt("n:" + n, n));
+    sel.append(opt("+", "quelqu'un d'autre…"));
+    sel.value = forWho ? "n:" + forWho : "";
+    sel.classList.toggle("other", !!forWho);
+  }
+  // « quelqu'un d'autre… » : la liste laisse la place à une case de saisie, jusqu'à OK (ou Entrée).
+  function typingFor(on) {
+    $("forSel").hidden = on; $("forInput").hidden = $("forOk").hidden = !on;
+    if (on) { $("forInput").value = ""; $("forInput").focus(); }
+  }
+  function forTyped() {
+    const n = $("forInput").value.trim().slice(0, 24);
+    if (n && n.toLowerCase() !== name.toLowerCase()) {
+      others = [n].concat(others.filter((x) => x.toLowerCase() !== n.toLowerCase())).slice(0, 12);
+      try { localStorage.setItem("karaoke.others", JSON.stringify(others)); } catch (e) {}
+      forWho = n;
+    }  // case vide, ou son propre prénom : le choix d'avant reste
+    typingFor(false); fillFor();
+  }
+  $("forSel").addEventListener("change", () => {
+    const v = $("forSel").value;
+    if (v === "+") { typingFor(true); return; }
+    forWho = v.startsWith("n:") ? v.slice(2) : "";
+    fillFor();
+  });
+  $("forOk").addEventListener("click", forTyped);
+  $("forInput").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); forTyped(); } });
+  fillFor();
+
+  // ---------- chansons déjà prêtes ----------
+  // Ce que le PC a déjà téléchargé et traité démarre sans attente : la liste se parcourt ici, sans passer par
+  // la recherche. L'appli annonce leur nombre dans l'état (`ready`) et envoie la liste quand on l'ouvre.
+  let catItems = null, catOpen = false, catSort = "az", catAsked = -1, readyCount = 0, inQueue = new Set(), catButtons = [];
+  function catLabel() {
+    const n = readyCount;
+    $("catBtn").hidden = !n;
+    $("catBtn").textContent = (catOpen ? "▾ " : "▸ ") + `🎵 ${n} chanson${n > 1 ? "s" : ""} déjà prête${n > 1 ? "s" : ""}, sans attente`;
+    if (!n && catOpen) { catOpen = false; $("cat").hidden = true; }
+  }
+  $("catBtn").addEventListener("click", () => {
+    catOpen = !catOpen; $("cat").hidden = !catOpen; catLabel();
+    if (!catOpen) return;
+    if (!catItems) $("catList").replaceChildren(el("li", "empty", "Chargement…"));
+    catAsked = readyCount; send({ t: "catalog" });
+  });
+  $("catForm").addEventListener("submit", (e) => { e.preventDefault(); $("catQ").blur(); });
+  $("catQ").addEventListener("input", () => renderCatalog());
+  $("catAZ").addEventListener("click", () => { catSort = "az"; renderCatalog(); });
+  $("catNew").addEventListener("click", () => { catSort = "new"; renderCatalog(); });
+  const fold = (s) => { s = (s || "").toLowerCase(); return s.normalize ? s.normalize("NFD").replace(/[\u0300-\u036f]/g, "") : s; };
+  function renderCatalog() {
+    const ul = $("catList"); ul.replaceChildren(); catButtons = [];
+    $("catAZ").classList.toggle("on", catSort === "az"); $("catNew").classList.toggle("on", catSort === "new");
+    if (!catItems) return;
+    const words = fold($("catQ").value).split(/\s+/).filter(Boolean);
+    let items = catItems.filter((it) => { const t = fold(it.title); return words.every((w) => t.includes(w)); });
+    if (catSort === "new") items = items.slice().sort((a, b) => (b.at || 0) - (a.at || 0));
+    if (!items.length) { ul.append(el("li", "empty", catItems.length ? "Aucune chanson prête ne correspond." : "Aucune chanson prête pour l'instant.")); return; }
+    for (const it of items) {
+      const li = el("li", "item"), meta = el("div", "meta"), sub = el("div", "s", fmtDur(it.duration));
+      const kind = it.kind === "kara" ? (it.lyrics ? "sans voix · paroles" : "sans voix") : it.kind === "asis" ? "vidéo karaoké" : "voix d'origine";
+      sub.prepend(el("span", "badge" + (it.kind === "voice" ? " warn" : ""), kind), " ");
+      meta.append(el("div", "t", it.title || ""), sub);
+      const b = el("button", "small", "＋"); b.type = "button"; b.title = "Ajouter à la file";
+      b.onclick = () => {
+        // un clip resté avec sa voix d'origine est proposé tel quel : la retirer demanderait plusieurs minutes
+        const msg = { t: "add", id: it.id, title: it.title, duration: it.duration, keep_voice: it.kind === "voice" || $("keepVoice").checked };
+        if (forWho) msg.for = forWho;
+        b.disabled = true; b.textContent = "…";
+        if (!name) { pendingAdd = { msg, button: b }; askName(); return; }
+        sendAdd(msg, b);
+      };
+      catButtons.push([it.id, b]);
+      li.append(meta, b); ul.append(li);
+    }
+    markCatalog();
+  }
+  // Les chansons de la liste qui sont déjà dans la file (ou en train de jouer) ne se rajoutent pas.
+  function markCatalog() {
+    for (const [id, b] of catButtons) {
+      if (pendingAdd && pendingAdd.button === b) continue;
+      const queued = inQueue.has(id);
+      b.disabled = queued; b.textContent = queued ? "✓" : "＋";
+    }
+  }
 
   if (!/^[A-Z]{4}$/.test(code)) banner("Code de salle invalide.", true); else connect();
 })();

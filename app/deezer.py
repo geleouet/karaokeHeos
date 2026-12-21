@@ -77,3 +77,92 @@ def suggest(q: str, limit: int = 6) -> list[dict]:
             _cache.clear()
         _cache[key] = (now, out)
     return out
+
+
+# ---------- une playlist entière, pour préparer ses chansons à l'avance ----------
+LIST_LINK = re.compile(r"^https?://(?:www\.)?deezer\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?(playlist|album)/(\d{1,20})(?:[/?#].*)?$",
+                       re.I)
+SHORT_HOSTS = ("link.deezer.com", "deezer.page.link", "dzr.page.link")   # liens courts du bouton « Partager »
+LIST_MAX = 200   # chansons lues au plus
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None   # la redirection n'est pas suivie : c'est `_long_link` qui décide où il accepte d'aller
+
+
+def _long_link(link: str) -> str:
+    """L'adresse longue d'un lien court de partage : au plus trois redirections, sans quitter Deezer."""
+    import urllib.error
+    opener = urllib.request.build_opener(_NoRedirect)
+    for _ in range(3):
+        parts = urllib.parse.urlsplit(link)
+        if parts.scheme != "https" or (parts.hostname or "").lower() not in SHORT_HOSTS:
+            break
+        try:
+            with opener.open(urllib.request.Request(link, headers={"User-Agent": USER_AGENT}), timeout=8):
+                break   # une page, pas une redirection : rien à en tirer
+        except urllib.error.HTTPError as e:
+            target = e.headers.get("Location") if e.code in (301, 302, 303, 307, 308) else None
+            if not target:
+                break
+            link = urllib.parse.urljoin(link, target)
+    return link
+
+
+def _get(url: str) -> dict:
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": USER_AGENT}), timeout=8) as r:
+        data = json.load(r)
+    return data if isinstance(data, dict) else {}
+
+
+def playlist(link: str) -> dict:
+    """Les chansons d'une playlist ou d'un album publics de Deezer, par son adresse (celle de la barre d'adresse
+    ou du bouton « Partager ») : {"title", "tracks": [{"artist", "title", "duration"}], "total"}, LIST_MAX
+    chansons au plus. L'annuaire public seulement, sans compte : une playlist privée n'y est pas.
+    ValueError, avec une phrase à montrer telle quelle, quand il n'y a rien à lire. Bloquant."""
+    link = link.strip()
+    try:
+        if (urllib.parse.urlsplit(link).hostname or "").lower() in SHORT_HOSTS:
+            link = _long_link(link)
+    except (OSError, ValueError) as e:
+        log.warning("lien court Deezer : %s", str(e)[:120])
+    m = LIST_LINK.match(link)
+    if not m:
+        raise ValueError("Lien non reconnu : il faut l'adresse d'une playlist ou d'un album de Deezer, de la forme "
+                         "https://www.deezer.com/fr/playlist/123456.")
+    kind, ref = m.group(1).lower(), m.group(2)
+    try:
+        head = _get(f"https://api.deezer.com/{kind}/{ref}")
+        if "error" in head or not isinstance(head.get("tracks"), dict):
+            raise ValueError("Deezer ne donne pas cette liste : elle est privée, ou elle n'existe plus. Rends-la "
+                             "publique dans Deezer, ou colle les titres à la main.")
+        rows = list(head["tracks"].get("data") or [])
+        total = head.get("nb_tracks") if isinstance(head.get("nb_tracks"), int) else len(rows)
+        while len(rows) < min(total, LIST_MAX):   # la fiche ne porte que le début d'une longue liste
+            more = _get(f"https://api.deezer.com/{kind}/{ref}/tracks?index={len(rows)}&limit=100").get("data")
+            if not isinstance(more, list) or not more:
+                break
+            rows += more
+    except ValueError:
+        raise
+    except Exception as e:   # réseau, réponse illisible
+        log.warning("playlist Deezer : %s", str(e)[:120])
+        raise ValueError("Deezer ne répond pas : réessaie, ou colle les titres à la main.") from None
+    album_artist = (head.get("artist") or {}).get("name") if isinstance(head.get("artist"), dict) else None
+    tracks, seen = [], set()
+    for row in rows[:LIST_MAX]:
+        if not isinstance(row, dict):
+            continue
+        by = row.get("artist") if isinstance(row.get("artist"), dict) else {}
+        artist = str(by.get("name") or album_artist or "").strip()[:80]
+        title = str(row.get("title_short") or row.get("title") or "").strip()[:120]
+        if not artist or not title or (artist.lower(), title.lower()) in seen:
+            continue
+        seen.add((artist.lower(), title.lower()))
+        duration = row.get("duration")
+        tracks.append({"artist": artist, "title": title,
+                       "duration": duration if isinstance(duration, int) and duration > 0 else None})
+    if not tracks:
+        raise ValueError("Cette liste ne contient aucune chanson lisible.")
+    return {"title": str(head.get("title") or "").strip()[:120], "tracks": tracks, "total": max(total, len(tracks))}

@@ -9,7 +9,7 @@ ni l'appli en service, ni son cache, ni sa salle ne sont touchés.
 Avec le Python de l'environnement de l'appli (celui qui a `numpy` et `aiohttp`), depuis la racine du dépôt :
 
 ```
-python essais/tout.py                        les essais rapides : hors ligne, deux à trois minutes en tout
+python essais/tout.py                        les essais rapides : hors ligne, trois à quatre minutes en tout
 python essais/tout.py niveau paroles         ceux-là seulement, quelle que soit leur classe
 python essais/tout.py --sauf mots,tri        la classe, moins ceux-là
 python essais/tout.py --classe navigateur    une autre classe (plusieurs : rapide,navigateur ; toutes : tout)
@@ -56,6 +56,10 @@ Code de sortie : 0 si tout passe, 1 sinon ; un essai sauté (outil absent, serve
 | `ecrans` | rapide | un seul écran a la main quand l'appli de la TV et Chrome sont branchés tous les deux (faux écrans) : lui seul fait avancer la file, attente du retour de la TV, redémarrages de l'appli, lecture directe | 10 s |
 | `serveur_calcul` | rapide | le retrait de la voix confié au serveur de calcul, contre un faux serveur : cas normal, son au-delà de la pleine échelle, serveur occupé, échecs (serveur laissé de côté), jeton, serveur éteint | 30 s |
 | `ampli` | rapide | l'ampli HEOS vu par `heos.py`, contre un faux ampli : liaison, volume, morceau et position, liaison perdue puis reprise, ampli qui ne répond plus | 30 s |
+| `telephones` | rapide | ce que les téléphones demandent à l'appli : liste des chansons prêtes, « pour qui ? », réglages de la chanson en cours transmis à l'écran, annonce « aucun écran ouvert », file reprise sans la TV ; le journal dans un fichier ; la priorité que l'appli se donne | 10 s |
+| `un_encodage` | rapide | les fichiers d'une chanson traitée écrits d'emblée au niveau sonore commun : niveau obtenu, calage à l'échantillon près, marque, replis, résultat au moins égal à celui du chemin d'avant | 45 s |
+| `liste_preparation` | rapide | la liste de préparation (`/preparer`) : page réservée à ce poste, recherche d'une ligne et lecture d'une playlist, ordre des travaux (la soirée d'abord), égards pour YouTube, échecs et reprise, alignement mot à mot, redémarrage de l'appli | 15 s |
+| `alignement_ailleurs` | rapide | l'écoute du modèle d'alignement confiée au serveur de calcul, contre un faux serveur : cas normal, serveur qui ne le propose pas, serveur occupé, réponses fausses, puis dans la passe mot à mot | 15 s |
 | `page` | navigateur | `tv.html` dans un vrai Chrome branché sur le vrai serveur de l'appli : veille, reconnexion, rechargement, une chanson (feuille de paroles, balayage mot à mot, décompte, phonétique, niveau de voix, fin), le mode écoute et son horloge | 1 min |
 | `calcul_reel` | reseau | le vrai serveur de calcul : retrait de la voix d'un son, préparation d'une chanson entière, abandon (`--annulation`), même résultat que ce poste (`--local`, lourd) | selon le serveur |
 
@@ -81,7 +85,8 @@ D'autres essais peuvent s'y ajouter : `python essais/tout.py --liste` donne la l
 - YouTube, Rutube, Deezer, LRCLIB et Gemini eux-mêmes : leurs réponses sont simulées. Un changement de leur
   côté ne se voit pas ici.
 - Demucs et le modèle d'alignement eux-mêmes : remplacés par des bouchons, sauf `calcul_reel -- --local`.
-- Le relais et la page des téléphones.
+- Le relais et la page des téléphones elle-même : `telephones` essaie ce que l'appli répond aux téléphones,
+  derrière un faux relais ; `preparer.html` n'est pas ouverte dans un navigateur non plus.
 - Les vraies chansons : durées longues, paroles réelles, clips remontés.
 
 ## Écrire un essai

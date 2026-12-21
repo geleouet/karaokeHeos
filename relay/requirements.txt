@@ -1,0 +1,5 @@
+# Relais (relay/relay.py) : une seule dépendance, le reste est dans Python (3.10 ou plus).
+# Sur le serveur en service (Ubuntu 24.04, Python 3.12.3) elle vient du système :
+#   sudo apt install python3-aiohttp        (3.9.1)
+# Ailleurs : pip install -r requirements.txt
+aiohttp>=3.9

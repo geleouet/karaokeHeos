@@ -3,6 +3,7 @@
 
 # secrets et réglages propres à ce poste
 host-token.txt
+relay.env
 yt-cookies.*
 sans-tri-llm.txt
 voxtral.txt

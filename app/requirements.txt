@@ -1,0 +1,19 @@
+# Appli du PC (app/karaoke.py) : les paquets qu'elle importe, aux versions en service le 2026-12-21
+# (Python 3.13.5, Windows). pip installe leurs dépendances.
+#
+#   python -m venv app\.venv
+#   app\.venv\Scripts\python -m pip install -r app\requirements.txt
+#
+# Hors Python, voir « Ce qu'il faut » dans le README : ffmpeg et ffprobe, Node.js (moteur JavaScript de
+# yt-dlp), Chrome, et le modèle MMS_FA dans models\ pour le calage mot à mot.
+
+# torch en version processeur : ce poste n'a pas de carte NVIDIA
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+aiohttp==3.14.5               # serveur local des écrans, liaison avec le relais
+segno==1.6.6                  # QR code affiché à l'écran
+numpy==2.5.5
+yt-dlp[default]==2026.12.12   # recherche et téléchargement ; à mettre à jour souvent, YouTube change
+torch==2.16.0                 # retrait de la voix, calage mot à mot
+demucs==4.1.0                 # retrait de la voix (modèle htdemucs, téléchargé au premier usage)
+torchaudio==2.11.1            # calage mot à mot ; pas de version pour torch 2.16, la 2.11.1 marche avec

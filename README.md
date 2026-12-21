@@ -46,7 +46,7 @@ téléphones ── HTTPS / WebSocket ──> relais (relay/, sur un serveur joi
 | Dossier | Contenu |
 |---|---|
 | `app/` | appli du PC : `karaoke.py` (file, écrans, relais), `sources.py` (recherche et téléchargement), `processing.py` (voix, paroles, calage), `heos.py` (ampli), `deezer.py` (aide à la saisie), `recaler.py` (rejouer le calage sur le cache), `static/tv.html` (écran Chrome), `start.ps1` et `kiosque.ps1` (lancement sur l'écran du PC) |
-| `relay/` | relais des téléphones : `relay.py`, pages `static/`, unité systemd `karaoke-relay.service` |
+| `relay/` | relais des téléphones : `relay.py`, pages `static/`, unité systemd `karaoke-relay.service`, blocs nginx `nginx-karaoke.conf`, modèle `relay.env.exemple`, et `README.md` : le serveur en service, comment le remonter |
 | `tv-orsay/` | écran pour TV Samsung « Orsay » (2014) : `widget/` (coquille installée sur la TV), `live/boot.js` (l'écran, rechargé à chaque lancement), `sync_server.py` (serveur du port 80), `start-tv.ps1` et `ecran.ps1` (lancement, choix de l'écran), `sondes/` (mesures du moteur de la TV), `essais/` (banc d'essai sous node) |
 | `src/`, `pom.xml` | première version de 2024, en Java : paroles du morceau joué par l'ampli HEOS. Gardée telle quelle, sans lien avec le reste. |
 
@@ -56,17 +56,18 @@ Les protocoles sont décrits en tête de `relay/relay.py`, de `app/karaoke.py` e
 
 - Windows et PowerShell pour les scripts de lancement ; Python 3.13 (version utilisée).
 - Paquets Python de l'appli, dans `app\.venv` : `aiohttp`, `segno`, `numpy`, `yt-dlp`, `torch`, `demucs`,
-  `torchaudio`. Le dépôt ne contient pas encore de liste de versions.
+  `torchaudio`. Versions en service et commande d'installation : `app/requirements.txt`.
 - `ffmpeg` et `ffprobe` dans le PATH ; Node.js (moteur JavaScript de yt-dlp) ; Chrome pour l'écran du PC.
 - Pour le mot à mot : le modèle MMS_FA de Meta dans `models/mms_fa.pt` (1,2 Go, adresse dans
   `app/processing.py`). Sa licence est CC-BY-NC : usage non commercial.
-- Pour le relais : un serveur avec Python et `aiohttp`, derrière un serveur web qui fait le HTTPS.
+- Pour le relais : un serveur avec Python et `aiohttp`, derrière un serveur web qui fait le HTTPS. Le serveur
+  en service et la façon de le remonter sont décrits dans `relay/README.md`.
 
 ## Lancer
 
 Relais, une fois pour toutes sur le serveur : `relay.py` avec la variable `KARAOKE_HOST_TOKEN` (secret partagé
-avec le PC), par exemple avec l'unité systemd fournie. L'adresse du relais est la constante `RELAY` de
-`app/karaoke.py`, ou l'option `--relay`.
+avec le PC), par exemple avec l'unité systemd fournie ; le pas à pas est dans `relay/README.md`. L'adresse du
+relais est la constante `RELAY` de `app/karaoke.py`, ou l'option `--relay`.
 
 Sur le PC, le même secret dans `host-token.txt` à la racine, puis :
 

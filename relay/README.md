@@ -133,6 +133,8 @@ sudo systemctl restart karaoke-relay                                # seulement 
 rm -r /tmp/karaoke-relay-upload
 ```
 
+- Les fichiers de ce dossier gardent des fins de ligne Unix même sous Windows (`.gitattributes` à la racine) :
+  ils peuvent partir tels quels du PC vers le serveur.
 - Les pages de `static/` sont relues à chaque demande : une nouvelle `remote.html` est prise au prochain
   chargement de la page sur les téléphones, sans redémarrer le service.
 - Redémarrer le service coupe toutes les connexions et oublie les salles. Le PC se reconnecte seul (nouvel

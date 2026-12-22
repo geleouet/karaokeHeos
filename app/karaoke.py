@@ -647,6 +647,9 @@ class Party:
         elif lyrics.get("sure") is False:
             # clip remonté ou fiche de paroles d'une autre version : autant le savoir avant le premier couplet
             await self.to_tvs({"t": "toast", "text": "Paroles peut-être décalées : ↑ / ↓ pour les recaler"})
+        elif (lyrics.get("ear") or {}).get("added"):
+            # la fiche ne portait pas tout ce qui est chanté dans ce clip : des lignes viennent de la transcription
+            await self.to_tvs({"t": "toast", "text": "Paroles complétées à l'oreille par endroits : ces passages peuvent se tromper"})
 
     async def advance(self, qid) -> None:
         if self.now is not None and self.now["qid"] == qid:
@@ -1681,6 +1684,7 @@ async def refiner(party: Party) -> None:
             if it and it["id"] == vid and (it.get("lyrics") or {}).get("found"):
                 it["lyrics"] = lyrics
         party.save()
+        party.wake_hearer.set()   # paroles affinées : leur fiche peut être contrôlée à l'oreille
         if party.now and party.now["id"] == vid:
             await party.to_tvs({"t": "lyrics", "qid": party.now["qid"], "lyrics": lyrics})
             if lyrics.get("rescue"):  # calage douteux rattrapé : les paroles viennent de sauter à l'écran
@@ -1707,23 +1711,71 @@ def unheard(item: dict | None) -> bool:
             and (CACHE / f"{item['id']}.kara.mp4").exists() and (CACHE / f"{item['id']}.mp4").exists())
 
 
+def unchecked(item: dict | None, refiner_on: bool) -> bool:
+    """Chanson de la soirée, prête, voix retirée, dont la fiche de paroles n'a pas encore été contrôlée à
+    l'oreille (processing.ear_verify). L'alignement mot à mot passe d'abord, quand ce poste le fait : le
+    contrôle juge les paroles telles qu'elles s'affichent, et les deux n'écrivent pas le même fichier en même
+    temps. Des paroles transcrites à l'oreille n'ont pas de fiche à contrôler."""
+    if not item or item.get("mode") != "kara" or item.get("status") != "ready":
+        return False
+    lyrics = item.get("lyrics") or {}
+    return (bool(lyrics.get("found")) and not lyrics.get("heard") and "ear" not in lyrics
+            and ("words" in lyrics or not refiner_on)
+            and (CACHE / f"{item['id']}.kara.mp4").exists() and (CACHE / f"{item['id']}.mp4").exists())
+
+
+def ear_note(lyrics: dict) -> str | None:
+    """Le mot des écrans quand le contrôle à l'oreille vient de changer les paroles de la chanson en cours."""
+    ear = lyrics.get("ear") or {}
+    if lyrics.get("heard"):
+        return "La fiche de paroles n'était pas celle de cette chanson. " + heard_note(lyrics)
+    if ear.get("moved") and ear.get("added"):
+        return "Paroles recalées et complétées à l'oreille"
+    if ear.get("moved"):
+        return "Paroles recalées à l'oreille"
+    if ear.get("added"):
+        return "Paroles complétées à l'oreille : ces passages peuvent se tromper"
+    return None
+
+
 async def hearer(party: Party) -> None:
-    """Paroles à l'oreille remises à plus tard. Une chanson sans fiche de paroles reçoit celles que le serveur
-    de calcul entend dans sa voix (processing.hear_lyrics) ; s'il était pris ou éteint à ce moment-là, elle
-    est prête sans paroles, et la demande est refaite ici, une fois par minute, tant que la chanson attend
-    son tour ou qu'elle joue. De même pour une chanson du cache traitée avant que le serveur sache transcrire :
-    la demande part dès qu'elle entre dans la file (`wake_hearer`). Les paroles arrivées remplacent « sans
-    paroles » dans la file ; l'écran qui joue la chanson les reçoit en cours de route, puis l'alignement mot à
-    mot passe derrière.
+    """Ce que le serveur de calcul entend dans la voix des chansons de la soirée, hors de leur préparation.
+
+    Paroles à l'oreille remises à plus tard : une chanson sans fiche de paroles reçoit celles que le serveur
+    entend dans sa voix (processing.hear_lyrics) ; s'il était pris ou éteint à ce moment-là, elle est prête
+    sans paroles, et la demande est refaite ici, une fois par minute, tant que la chanson attend son tour ou
+    qu'elle joue. De même pour une chanson du cache traitée avant que le serveur sache transcrire : la demande
+    part dès qu'elle entre dans la file (`wake_hearer`). Les paroles arrivées remplacent « sans paroles » dans
+    la file ; l'écran qui joue la chanson les reçoit en cours de route, puis l'alignement mot à mot passe
+    derrière.
+
+    Contrôle à l'oreille des fiches de paroles (processing.ear_verify), ensuite : une chanson qui a une fiche
+    est transcrite de la même façon, une fois ses paroles affinées, et la fiche comparée à ce qui est chanté.
+    Confirmée, rien ne change à l'écran ; un passage entendu ailleurs est déplacé, un passage chanté hors
+    fiche ajouté, une fiche qui n'est pas celle de la chanson remplacée par la transcription : l'écran qui
+    joue la chanson reçoit les nouvelles paroles et un mot qui le dit.
+
     Tant que le serveur est pris, une seule question par minute (sa santé), et rien d'envoyé ; aucune requête
-    sans chanson à transcrire, sans serveur déclaré, ou transcription coupée dans calcul.txt. Le retrait de
-    la voix passe avant : rien n'est demandé pendant qu'une chanson de la soirée l'attend. Une chanson qui y
-    arrive pendant une transcription (quinze à vingt secondes) trouve le serveur pris et se fait sur ce poste."""
+    sans chanson à écouter, sans serveur déclaré, ou transcription coupée dans calcul.txt. Le retrait de la
+    voix passe avant : rien n'est demandé pendant qu'une chanson de la soirée l'attend. Une chanson qui y
+    arrive pendant la transcription d'une chanson sans paroles (quinze à vingt secondes) attend son tour
+    derrière elle chez le serveur, ou se fait sur ce poste si l'attente annoncée dépasse son délai. Un contrôle
+    de fiche, lui, peut attendre : il ne part pas tant qu'une chanson de la soirée se télécharge, et celui qui
+    est en cours est abandonné dès qu'une chanson arrive (`song_coming` ; le serveur rend sa carte dans la
+    seconde qui suit l'annulation, d'après la session qui le tient).
+    Trois demandes restées sans réponse pour une chanson (serveur en retard, réponse fausse) : on ne lui en
+    redemande plus de la soirée."""
     loop = asyncio.get_running_loop()
-    fails: dict[str, int] = {}   # demandes qui ont planté, par chanson : trois essais, pas plus
+    fails: dict[str, int] = {}   # demandes qui ont planté ou sont restées sans réponse, par chanson : trois, pas plus
 
     def voice_wanted() -> bool:  # une chanson de la soirée attend le retrait de sa voix (ou y passe)
         return any(it.get("stage") == "separate" for it in list(party.queue))
+
+    def song_coming() -> bool:
+        """Une chanson de la soirée se télécharge, attend le retrait de sa voix ou y passe : le serveur de calcul
+        doit être libre quand elle y arrive. Un contrôle de fiche peut attendre : il ne part pas, et celui qui
+        est en cours est abandonné dans la demi-seconde (il sera redemandé, sans que cela compte contre lui)."""
+        return any(it.get("stage") in ("download", "separate") for it in list(party.queue))
 
     while True:
         try:
@@ -1732,15 +1784,31 @@ async def hearer(party: Party) -> None:
             pass
         party.wake_hearer.clear()
         try:
-            todo = [it for it in [party.now, *party.queue] if unheard(it) and fails.get(it["id"], 0) < 3]
-            if not todo or voice_wanted() or not await loop.run_in_executor(None, processing.hear_ready):
+            # la chanson en cours d'abord, puis la file dans l'ordre ; celles qui ont déjà manqué passent après
+            songs = sorted((it for it in [party.now, *party.queue] if it and fails.get(it["id"], 0) < 3),
+                           key=lambda it: fails.get(it["id"], 0))
+            todo = [it for it in songs if unheard(it)]
+            checks = [it for it in songs if unchecked(it, party.refiner_on)]
+            if checks and (song_coming() or not await loop.run_in_executor(None, processing.can_check)):
+                checks = []
+            if not (todo or checks) or voice_wanted() or not await loop.run_in_executor(None, processing.hear_ready):
                 continue
             asked: set[str] = set()
+
+            def missed(vid: str, before: int) -> None:
+                """Rien n'est revenu pour cette chanson : c'est compté si la demande est partie pour rien (délai
+                dépassé, réponse fausse), pas si elle n'est pas partie (serveur repris entre-temps)."""
+                if processing.hear_missed() != before:
+                    fails[vid] = fails.get(vid, 0) + 1
+                    if fails[vid] >= 3:
+                        log.info("écoute de %s : trois demandes restées sans réponse, on ne redemande plus", vid)
+
             for item in todo:
                 vid = item["id"]
                 if vid in asked or voice_wanted():
                     continue
                 asked.add(vid)
+                before = processing.hear_missed()
                 try:
                     lyrics = await loop.run_in_executor(
                         None, processing.hear_again, {**(item.get("info") or {}), "title": item["title"]},
@@ -1750,7 +1818,8 @@ async def hearer(party: Party) -> None:
                     log.exception("paroles à l'oreille de %s : demande abandonnée (essai %d sur 3)", vid, fails[vid])
                     continue
                 if lyrics is None:
-                    continue   # serveur pris entre-temps : on redemandera
+                    missed(vid, before)   # serveur repris entre-temps, ou en retard : on redemandera
+                    continue
                 found = bool(lyrics.get("found"))
                 for it in [party.now, *party.queue]:
                     if it and it["id"] == vid:
@@ -1768,8 +1837,38 @@ async def hearer(party: Party) -> None:
                         await party.to_tvs({"t": "toast", "text": heard_note(lyrics)})
                 await party.broadcast()
                 party.wake_refiner.set()
+            for item in checks:
+                vid = item["id"]
+                if vid in asked or not unchecked(item, party.refiner_on):   # réglé pour un autre passage de la chanson
+                    continue
+                if song_coming() or party.refining == vid:
+                    break
+                asked.add(vid)
+                rev, before = (item.get("lyrics") or {}).get("rev"), processing.hear_missed()
+                try:
+                    lyrics = await loop.run_in_executor(
+                        None, processing.ear_verify, {**(item.get("info") or {}), "title": item["title"]},
+                        CACHE / f"{vid}.mp4", CACHE / f"{vid}.kara.mp4", CACHE / f"{vid}.lyrics.json", song_coming)
+                except Exception:
+                    fails[vid] = fails.get(vid, 0) + 1
+                    log.exception("contrôle à l'oreille de %s abandonné (essai %d sur 3)", vid, fails[vid])
+                    continue
+                if lyrics is None:
+                    missed(vid, before)
+                    break   # serveur repris entre-temps, ou en retard : le reste attendra le tour suivant
+                for it in [party.now, *party.queue]:
+                    if it and it["id"] == vid:
+                        it["lyrics"] = lyrics
+                party.save()
+                if lyrics.get("heard"):
+                    party.wake_refiner.set()   # la fiche a été remplacée par la transcription : à affiner mot à mot
+                if lyrics.get("rev") != rev and party.now and party.now["id"] == vid:
+                    await party.to_tvs({"t": "lyrics", "qid": party.now["qid"], "lyrics": lyrics})
+                    note = ear_note(lyrics)
+                    if note:
+                        await party.to_tvs({"t": "toast", "text": note})
         except Exception:  # ne doit jamais arrêter la soirée
-            log.exception("paroles à l'oreille remises à plus tard : tour abandonné")
+            log.exception("écoute des chansons de la soirée : tour abandonné")
 
 
 async def youtube_watch() -> None:

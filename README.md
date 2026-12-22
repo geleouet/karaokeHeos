@@ -40,6 +40,20 @@ téléphones ── HTTPS / WebSocket ──> relais (relay/, sur un serveur joi
   sont celles qu'il entend dans la voix isolée, annoncées à l'écran comme « transcrites à l'oreille ». S'il
   est pris au moment de la préparation, la chanson est prête sans paroles et l'appli redemande une fois par
   minute tant qu'elle attend son tour ou qu'elle joue (`transcription = 0` dans `calcul.txt` pour s'en passer).
+- Chanson qui a une fiche de paroles : le même serveur transcrit aussi sa voix, en tâche de fond, une fois la
+  chanson prête et affinée mot à mot, pour contrôler que la fiche est celle de la version jouée. Une fiche
+  confirmée ne change pas (un calage annoncé douteux à tort ne l'est plus). Sinon : un passage entendu à plus
+  de 3 s de l'instant où il s'affiche est recalé d'un bloc — le plus souvent toute la suite de la fiche, quand
+  le clip a un pont, un couplet ou un refrain de plus ou de moins — et les lignes que le clip ne chante pas
+  sont retirées ; un passage chanté que la fiche n'a pas est ajouté ; un passage d'une autre version est
+  remplacé par ce qui s'entend ; la fiche d'une autre chanson est écartée au profit de la transcription (elle
+  reste à côté, dans `{id}.lyrics.fiche.json`). Rien n'est ajouté ni remplacé sur la foi de la transcription
+  seule (elle invente parfois des mots sur un solo) : le modèle d'alignement doit entendre lui aussi ces
+  lignes ; et un passage n'est déplacé que s'il n'y perd pas plus de lignes qu'il n'en suit par hasard (une
+  ligne, ou une sur cinq du passage). Quand les deux témoins se contredisent, rien n'est touché et l'écran
+  annonce des paroles peut-être décalées. Le verdict est
+  gardé dans le champ `ear` des paroles ; la chanson qui joue reçoit ses paroles corrigées avec un mot à
+  l'écran (`verification = 0` dans `calcul.txt` pour s'en passer).
 - Trois niveaux de voix par chanson (voix retirée, voix à 35 %, voix d'origine) ; sur l'écran Chrome, réglage
   continu pendant la chanson, aux touches `+` et `-` du clavier.
 - Aide à la saisie « artiste — titre » par l'annuaire public de Deezer.
@@ -113,13 +127,13 @@ paroles et l'affichage sur deux lignes.
 |---|---|
 | `host-token.txt` | secret partagé avec le relais |
 | `yt-cookies.txt` | session YouTube de l'appli, quand YouTube refuse les téléchargements anonymes |
-| `voxtral.txt`, `voxtral-token.txt` | serveur de calcul distant, s'il y en a un : retrait de la voix, écoute pour le mot à mot, transcription des chansons sans fiche de paroles (contrat en tête de `_remote_job`, dans `app/processing.py`) |
+| `voxtral.txt`, `voxtral-token.txt` | serveur de calcul distant, s'il y en a un : retrait de la voix, écoute pour le mot à mot, transcription des chansons sans fiche de paroles, contrôle à l'oreille des fiches (contrat en tête de `_remote_job`, dans `app/processing.py`) |
 | `ampli-max.txt`, `sans-ampli.txt` | plafond de volume de l'ampli ; ne pas toucher à l'ampli du tout |
 | `sans-tri-llm.txt` | couper le tri des résultats par Gemini |
 
 La clé Gemini se donne par la variable d'environnement `KARAOKE_GEMINI_KEY` (ou `GEMINI_API_KEY`).
 `calcul.txt`, versionné, règle le calcul (fils d'exécution, recouvrement, niveau sonore, priorité,
-transcription des chansons sans fiche de paroles).
+transcription des chansons sans fiche de paroles, contrôle à l'oreille des fiches).
 `cache/` (chansons, file d'attente, liste de préparation), `models/`, `sauvegardes/` et `journal/` ne sont pas
 versionnés.
 
@@ -134,3 +148,15 @@ versionnés.
   93 % des mots retrouvés pour une chanson russe posée, 88 % pour une chanson anglaise, 71 % pour un morceau
   français au débit très rapide, et 3 à 12 % des mots affichés sont faux. Sans serveur de calcul, pas de
   transcription : la chanson passe sans paroles.
+- Le contrôle à l'oreille des fiches ne vaut que ce que la transcription entend : un refrain en chœur ou un
+  couplet très rapide qu'elle n'entend pas reste tel que la fiche le donne. Un écart de moins de 3 s est
+  laissé au calage ordinaire (l'oreille ne date pas assez finement), et dans une chanson qui se répète à
+  l'identique, un décalage égal à sa période passe inaperçu. Mesuré le 22/12/2026 sur les 44 chansons du
+  cache qui ont une fiche, avec les temps que le serveur rend ce jour-là : 40 fiches laissées telles quelles
+  (dont 5 que le calage donnait à tort pour douteuses), 2 recalées d'un bloc (37 lignes de 15 s ; 39 lignes
+  de 82 s, et 20 lignes que le clip ne chante pas retirées), 2 complétées (20 et 3 lignes). Les mêmes
+  fiches décalées exprès de 8 s à partir d'un couplet : écart retrouvé dans 32 chansons sur 34 quand la suite
+  s'affiche trop tard, 15 sur 18 quand elle s'affiche trop tôt, et 96 à 98 % des lignes recalées à 0,3 s de
+  leur place. 1 224 fiches d'une autre chanson essayées sur ces voix : 1 220 écartées sur le texte, 3
+  annoncées douteuses, 1 remplacée par ce qui s'entend. Une chanson de la liste de préparation n'est
+  contrôlée qu'une fois dans la file de la soirée.

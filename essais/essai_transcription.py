@@ -56,6 +56,7 @@ class Faux:
 
     def __init__(self):
         self.mode, self.hits, self.jobs, self.asked, self.textes, self.langue = "ok", [], {}, [], PHRASES, "fr"
+        self.plus: dict = {}   # ce que le serveur déclare en plus dans sa réponse (word_shift, onset)
 
     async def health(self, req):
         self.hits.append(f"{req.method} {req.path}")
@@ -83,7 +84,7 @@ class Faux:
         else:
             textes = self.textes[:2] if self.mode == "peu" else self.textes
             rendu = json.dumps({"language": self.langue, "language_probability": 0.98, "duration": 20.0, "model": "essai",
-                                "segments": segments(textes)}, ensure_ascii=False).encode()
+                                "segments": segments(textes), **self.plus}, ensure_ascii=False).encode()
         job = f"t{len(self.jobs) + 1}"
         self.jobs[job] = rendu
         return web.json_response({"id": job, "kind": "transcribe", "status": "QUEUED", "eta_s": 1}, status=202)
@@ -91,8 +92,14 @@ class Faux:
     async def job(self, req):
         self.hits.append(f"{req.method} {req.path}")
         jid = req.match_info["id"]
+        if self.mode == "lent":   # le calcul n'en finit pas
+            return web.json_response({"id": jid, "kind": "transcribe", "status": "RUNNING", "eta_s": 60})
         return web.json_response({"id": jid, "kind": "transcribe", "status": "DONE",
                                   "result": {"url": f"/karaoke/jobs/{jid}/file", "compute_s": 0.2}})
+
+    async def cancel(self, req):
+        self.hits.append(f"{req.method} {req.path}")
+        return web.json_response({"id": req.match_info["id"], "kind": "transcribe", "status": "CANCELLED"})
 
     async def file(self, req):
         self.hits.append(f"{req.method} {req.path}")
@@ -107,7 +114,8 @@ def serve():
     asyncio.set_event_loop(loop)
     site_app = web.Application(client_max_size=100 << 20)
     site_app.add_routes([web.get("/karaoke/health", fake.health), web.post("/karaoke/transcribe", fake.transcribe),
-                         web.get("/karaoke/jobs/{id}", fake.job), web.get("/karaoke/jobs/{id}/file", fake.file)])
+                         web.get("/karaoke/jobs/{id}", fake.job), web.get("/karaoke/jobs/{id}/file", fake.file),
+                         web.delete("/karaoke/jobs/{id}", fake.cancel)])
     runner = web.AppRunner(site_app, access_log=None)   # le journal ne doit porter que ce que l'appli dit
     loop.run_until_complete(runner.setup())
     loop.run_until_complete(web.TCPSite(runner, "127.0.0.1", PORT).start())
@@ -150,7 +158,21 @@ sent = fake.asked[-1]
 c.verifier(sent["type"] == "audio/flac" and sent["magic"] == b"fLaC" and sent["rate"] == P.WORD_SR and sent["channels"] == 1
            and sent["bits"] == 16 and sent["frames"] == len(voix), "voix envoyée : FLAC mono 16 kHz 16 bits, tous ses échantillons", sent)
 c.verifier(sent["langue"] == "ru", "la langue demandée est transmise", sent["langue"])
-c.verifier(any("voix transcrite" in ligne for ligne in dit), "passage noté au journal", dit)
+c.verifier(any("voix transcrite" in ligne for ligne in dit) and not any("à la source" in ligne for ligne in dit),
+           "passage noté au journal (rien sur des corrections que le serveur ne déclare pas)", dit)
+# le serveur peut corriger lui-même ses temps : il le déclare, et le journal le garde (c'est ce qui dit, après coup,
+# avec quels temps une fiche a été faite)
+fake.plus = {"word_shift": 0.2, "onset": "duration2+attack0.3"}
+out, hits, dit = run("ok")
+c.verifier(out is not None and out.get("onset") == "duration2+attack0.3"
+           and any("à la source : mots retardés de 0.20 s, reprises recalées (duration2+attack0.3)" in ligne for ligne in dit),
+           "serveur qui déclare ses corrections (word_shift, onset) : le journal les donne", dit)
+fake.plus = {"word_shift": "beaucoup", "onset": "x" * 200 + "\nfausse ligne de journal"}
+out, hits, dit = run("ok")
+c.verifier(out is not None and any("voix transcrite" in ligne for ligne in dit)
+           and not any("à la source" in ligne or "fausse ligne" in ligne for ligne in dit),
+           "déclarations mal formées : la transcription est prise, rien d'elles ne passe au journal", dit)
+fake.plus = {}
 out, hits, dit = run("ok", "klingon")
 c.verifier(out is not None and fake.asked[-1]["langue"] == "auto", "langue que le serveur ne connaît pas : « auto »", fake.asked[-1]["langue"])
 
@@ -169,6 +191,22 @@ for mode, quoi in (("bruit", "autre chose que du JSON"), ("liste", "une liste"),
 c.verifier(P._remote_off_until == 0.0 and P._align_off_until == 0.0 and P.remote_ready(),
            "le retrait de la voix et l'alignement, eux, passent toujours par le serveur")
 P._transcribe_off_until = 0.0
+# un calcul de fond qui doit laisser la place (contrôle d'une fiche quand une chanson attend le retrait de sa voix),
+# puis un serveur en retard : la demande est comptée comme partie pour rien (hear_missed)
+court, comptees = voix[: 2 * P.WORD_SR], P.hear_missed()
+fake.mode, tours, n0 = "lent", [], len(fake.hits)
+out = P.remote_transcribe(court, "auto", lambda: tours.append(1) or len(tours) >= 2)
+c.verifier(out is None and any(h.startswith("DELETE /karaoke/jobs/") for h in fake.hits[n0:]) and P.hear_missed() == comptees
+           and P._transcribe_off_until == 0.0,
+           "« laisse la place » pendant le calcul : il est annulé chez le serveur, et rien n'est retenu contre lui", fake.hits[n0:])
+delai, P.REMOTE_WAIT, n0 = P.REMOTE_WAIT, 1.5, len(fake.hits)   # deux secondes de voix : 2 s de délai en tout
+out = P.remote_transcribe(court)
+P.REMOTE_WAIT = delai
+c.verifier(out is None and any(h.startswith("DELETE /karaoke/jobs/") for h in fake.hits[n0:]) and P.hear_missed() == comptees + 1
+           and P._transcribe_off_until > time.monotonic() + 500,
+           "serveur en retard : calcul annulé, demande comptée comme partie pour rien, transcription laissée de côté dix minutes", fake.hits[n0:])
+P._transcribe_off_until = 0.0
+fake.mode = "ok"
 
 c.titre("4. des segments aux lignes affichées (heard_lines)")
 lignes = P.heard_lines({"segments": segments(PHRASES)})
@@ -193,7 +231,9 @@ tenue = {"start": 1.0, "end": 5.0, "text": " Oh je reviens", "words": [
     {"word": " Oh", "start": 1.0, "end": 1.4, "probability": 0.9}, {"word": " je", "start": 4.0, "end": 4.2, "probability": 0.9},
     {"word": " reviens", "start": 4.2, "end": 5.0, "probability": 0.9}]}
 lignes = P.heard_lines({"segments": [tenue]})
-c.verifier([(ln["text"], ln["t"]) for ln in lignes] == [("Oh", 1.0), ("Je reviens", 4.0)], "silence de plus de 2 s dans une phrase : deux lignes",
+TOT = P.HEARD_EARLY   # la transcription date les mots un peu tôt : chaque début est retardé d'autant
+c.verifier([(ln["text"], ln["t"]) for ln in lignes] == [("Oh", round(1.0 + TOT, 2)), ("Je reviens", round(4.0 + TOT, 2))],
+           "silence de plus de 2 s dans une phrase : deux lignes (débuts retardés de l'avance connue de la transcription)",
            [(ln["text"], ln["t"]) for ln in lignes])
 tenue["words"][1]["start"], tenue["words"][1]["end"] = 2.6, 2.9
 lignes = P.heard_lines({"segments": [tenue]})
@@ -212,8 +252,34 @@ colle = {"start": 1.0, "end": 3.0, "text": " Tiens ! voilà", "words": [
     {"word": " Tiens", "start": 1.0, "end": 1.5, "probability": 0.9}, {"word": " !", "start": 1.5, "end": 1.6, "probability": 0.9},
     {"word": " voilà  l'été", "start": 2.0, "end": 3.0, "probability": 0.9}]}
 lignes = P.heard_lines({"segments": [colle]})
-c.verifier([ln["text"] for ln in lignes] == ["Tiens!", "Voilà l'été"] and lignes[1]["w"] == [2.0, 2.5],
+c.verifier([ln["text"] for ln in lignes] == ["Tiens!", "Voilà l'été"] and lignes[1]["w"] == [round(2.0 + TOT, 2), round(2.5 + TOT, 2)],
            "ponctuation seule collée au mot d'avant ; « mot » fait de deux : un temps chacun", [(ln["text"], ln["w"]) for ln in lignes])
+# un mot qui suit un silence est daté dans ce silence : il revient au premier instant où quelqu'un chante
+chante = np.zeros(100, bool)
+chante[30:60] = True   # on chante de 3 à 6 s
+reprise = {"start": 1.8, "end": 5.0, "text": " Reste encore un peu", "words": [
+    {"word": " Reste", "start": 1.8, "end": 3.4, "probability": 0.9}, {"word": " encore", "start": 3.4, "end": 4.0, "probability": 0.9},
+    {"word": " un", "start": 4.0, "end": 4.3, "probability": 0.9}, {"word": " peu", "start": 4.3, "end": 5.0, "probability": 0.9}]}
+lignes = P.heard_lines({"segments": [reprise]}, chante)
+c.verifier(len(lignes) == 1 and lignes[0]["t"] == round(3.0 + TOT, 2) and lignes[0]["w"] == [round(x + TOT, 2) for x in (3.0, 3.4, 4.0, 4.3)],
+           "premier mot daté 1,2 s avant que la voix reprenne : ramené à la reprise ; les mots suivants gardent leur instant",
+           lignes and (lignes[0]["t"], lignes[0]["w"]))
+lignes = P.heard_lines({"segments": [reprise]})
+c.verifier(len(lignes) == 1 and lignes[0]["t"] == round(1.8 + TOT, 2), "sans masque « quelqu'un chante » : l'instant de la transcription, à l'avance près",
+           lignes and lignes[0]["t"])
+court = {"start": 1.8, "end": 5.0, "text": " Reste encore", "words": [
+    {"word": " Reste", "start": 1.8, "end": 2.4, "probability": 0.9}, {"word": " encore", "start": 2.4, "end": 5.0, "probability": 0.9}]}
+lignes = P.heard_lines({"segments": [court]}, np.concatenate([np.zeros(24, bool), np.ones(36, bool)]))   # on chante à partir de 2,4 s
+c.verifier(len(lignes) == 1 and lignes[0]["w"] == [round(2.3 + TOT, 2), round(2.4 + TOT, 2)],
+           "mot daté tout entier dans un silence : il est chanté juste avant le suivant", lignes and lignes[0]["w"])
+# le serveur peut retarder lui-même les mots : il le déclare (`word_shift`), et l'appli n'ajoute alors plus rien
+lignes = P.heard_lines({"segments": [reprise], "word_shift": 0.2}, chante)
+c.verifier(len(lignes) == 1 and lignes[0]["t"] == 3.0 and lignes[0]["w"] == [3.0, 3.4, 4.0, 4.3] and lignes[0]["end"] == 5.0,
+           "réponse qui déclare son décalage (word_shift) : aucun retard ajouté ici, le premier mot revient toujours à la reprise de la voix",
+           lignes and (lignes[0]["t"], lignes[0]["w"], lignes[0]["end"]))
+lignes = P.heard_lines({"segments": [reprise], "word_shift": "beaucoup"}, chante)
+c.verifier(len(lignes) == 1 and lignes[0]["t"] == round(3.0 + TOT, 2), "word_shift qui n'est pas un nombre : ignoré, le retard d'ici s'applique",
+           lignes and lignes[0]["t"])
 
 c.titre("5. hear_lyrics : le fichier de paroles")
 paroles = c.CACHE / "essaiOREILLE.lyrics.json"

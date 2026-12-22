@@ -13,3 +13,5 @@ ouvriers = 4         # tranches calculées en même temps (0 : une seule) ; au-d
 niveau = -16         # niveau sonore commun des chansons, en LUFS (0 : pas de mise à niveau)
 priorite = 1         # 1 : priorité normale le temps de préparer une chanson de la soirée, basse pour le travail de
                      # fond (liste de préparation, cache) ; 0 : toujours en priorité basse
+transcription = 1    # chanson sans fiche de paroles : 1, celles que le serveur de calcul (voxtral.txt) entend dans
+                     # la voix, annoncées comme telles à l'écran ; 0 : elle passe sans paroles

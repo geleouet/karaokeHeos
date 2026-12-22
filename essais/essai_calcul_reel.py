@@ -9,7 +9,8 @@ du fichier donné par --clip, qui est lu et jamais copié.
 
   1. un son : ce qui revient (deux pistes de la forme du son envoyé, calées sur lui), le détail des temps ;
   2. la préparation d'une chanson par les vrais downloader et separator : voix retirée par le serveur, attente
-     annoncée aux téléphones, fichiers d'une chanson traitée, temps noté ;
+     annoncée aux téléphones, fichiers d'une chanson traitée, temps noté ; et, la recherche de paroles étant
+     coupée, la transcription de la voix si le serveur la propose (seuls des comptes sont affichés) ;
   3. --annulation : délai ramené à 2 s sur un son de 4 min ; le serveur doit accepter l'abandon ;
   4. --local : 20 s du son calculées aussi par Demucs sur ce poste, au même réglage, et l'écart. Calcul lourd
      (une à deux minutes de processeur) : un seul à la fois sur le poste, jamais pendant que l'appli prépare
@@ -165,6 +166,7 @@ class Salle:
     def __init__(self):
         self.queue, self.now, self.resumed, self.refined = [], None, None, set()
         self.wake_downloader, self.wake_separator, self.wake_refiner = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        self.wake_hearer = asyncio.Event()   # paroles à l'oreille remises à plus tard (karaoke.hearer)
         self.vus, self.ecartees, self.dernier = [], [], None
         self.prep, self.rescan, self.prep_yt_at = [], False, 0.0   # liste de préparation : vide (essai liste_preparation)
 
@@ -265,6 +267,29 @@ c.verifier(len(temps_notes()) == 2, "ce second calcul est noté lui aussi", temp
 if (K.CACHE / f"{VID}.v{K.MID_PCT}.mp4").exists():
     c.note(f"niveau sonore du fichier joué par défaut : {P.loudness(K.CACHE / f'{VID}.v{K.MID_PCT}.mp4')[0]:.1f} LUFS "
            f"pour {P.tuning().get('niveau', P.LEVEL_TARGET):g} visés")
+# Pas de fiche de paroles (la recherche est remplacée plus haut) : si le serveur sait transcrire, la chaîne lui
+# demande ce qu'il entend dans la voix. Du texte rendu, seuls des comptes sont affichés.
+paroles = item.get("lyrics") or {}
+if etat.get("transcribe") is True and P.can_hear():
+    demande = any(x["m"] == "POST" and x["p"] == "/karaoke/transcribe" for x in appels)
+    if "heard" not in paroles:
+        c.note("transcription non faite (serveur pris entre-temps, ou sans réponse à temps) : la chanson est prête sans "
+               "paroles, et l'appli redemanderait tant qu'elle attend son tour (karaoke.hearer)")
+    else:
+        c.verifier(demande and "paroles à l'oreille" in [e for _, e, _ in salle.vus],
+                   "sans fiche de paroles, la chaîne demande la transcription au serveur, et l'étape est annoncée aux téléphones",
+                   (demande, [e for _, e, _ in salle.vus]))
+        if paroles.get("found"):
+            lignes = paroles.get("lines") or []
+            c.note(f"paroles transcrites à l'oreille : {len(lignes)} lignes, {sum(len(ln.get('w') or []) for ln in lignes)} mots, "
+                   f"langue {paroles.get('language')}, chant couvert à {100 * (paroles.get('confidence') or 0):.0f} %"
+                   + (" (annoncées incomplètes)" if paroles.get("partial") else ""))
+            c.verifier(paroles.get("heard") is True and (K.CACHE / f"{VID}.lyrics.voice.npy").exists()
+                       and json.loads((K.CACHE / f"{VID}.lyrics.json").read_text(encoding="utf-8")).get("heard") is True,
+                       "elles sont écrites dans le fichier de paroles, et la voix seule reste gardée pour la passe mot à mot")
+        else:
+            c.note("le serveur a écouté la voix sans y trouver de quoi faire des paroles (son fabriqué, ou morceau sans chant) : "
+                   "la chanson est prête sans paroles, et on ne redemandera pas")
 
 if args.annulation:
     c.titre("3. un calcul abandonné : délai de 2 s sur 4 min de musique")

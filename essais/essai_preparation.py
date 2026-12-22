@@ -66,6 +66,7 @@ class Salle:
     def __init__(self):
         self.queue, self.now, self.resumed, self.refined = [], None, None, set()
         self.wake_downloader, self.wake_separator, self.wake_refiner = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        self.wake_hearer = asyncio.Event()   # paroles à l'oreille remises à plus tard (karaoke.hearer)
         self.vus, self.ecartees, self.dernier = [], [], None
         self.prep, self.rescan, self.prep_yt_at = [], False, 0.0   # liste de préparation : vide (essai liste_preparation)
 
@@ -189,6 +190,7 @@ async def essai() -> None:
     c.verifier(encore["status"] == "ready" and encore["stage"] == "ready" and encore.get("lyrics") == lyr and salle.wake_refiner.is_set()
                and {f.name: f.stat().st_mtime for f in K.CACHE.glob(f"{A}*")} == avant and len(demandes) == 1,
                "déjà traitée : prête sans retrait de voix, avec ses paroles, sans rien refaire ni redemander")
+    c.verifier(salle.wake_hearer.is_set(), "… et la tâche des paroles à l'oreille est réveillée, pour le cas où elle n'en aurait pas")
 
     c.titre("3. serveur de calcul déclaré, qui refuse (simulé) : le calcul revient à ce poste")
     vraies = (K.ensure_audio_extras, K.level_song, P.attach_lyrics, P.remote_separate)

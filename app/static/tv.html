@@ -331,7 +331,9 @@
     const found = now.lyrics && now.lyrics.found;
     // `loose` : texte seul, sans fiche synchronisée, que rien n'a pu poser sur la voix ; il défile à l'estime
     const words = found && now.lyrics.loose ? "paroles sans repères de temps" : "paroles à l'écran";
-    const tag = now.mode === "kara" ? (found ? (now.lyrics.loose ? "Voix retirée · " + words : "Voix retirée · paroles et phonétique à l'écran") : "Voix retirée · paroles introuvables")
+    // `heard` : aucune fiche de paroles, celles-ci ont été transcrites depuis la voix (`partial` : il en manque)
+    const heard = found && now.lyrics.heard ? "paroles transcrites à l'oreille" + (now.lyrics.partial ? ", incomplètes" : "") : "";
+    const tag = now.mode === "kara" ? (found ? (now.lyrics.loose ? "Voix retirée · " + words : "Voix retirée · " + (heard || "paroles et phonétique à l'écran")) : "Voix retirée · paroles introuvables")
       : now.mode === "embed" ? (found ? "Lecture directe YouTube · voix d'origine · " + words : "Lecture directe YouTube")
       : (found ? "Voix d'origine · " + words : "");
     $("ilTag").textContent = tag; $("ilTag").hidden = !tag;

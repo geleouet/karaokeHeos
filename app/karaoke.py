@@ -229,6 +229,7 @@ class Party:
         self.wake_downloader = asyncio.Event()
         self.wake_separator = asyncio.Event()
         self.wake_refiner = asyncio.Event()
+        self.wake_hearer = asyncio.Event()   # une chanson du cache, peut-être sans paroles, vient d'entrer dans la file
         self.refined: set[str] = set()   # chansons déjà passées par l'alignement mot à mot depuis le lancement
         self.refining: str | None = None
         self.refining_bg = False         # la chanson en cours d'alignement vient du cache, pas de la soirée
@@ -640,6 +641,9 @@ class Party:
         elif lyrics.get("loose"):
             # texte seul, sans fiche synchronisée, que le modèle n'a pas (encore) posé sur la voix
             await self.to_tvs({"t": "toast", "text": "Paroles sans repères de temps : elles défilent à l'estime"})
+        elif lyrics.get("heard"):
+            # aucune fiche de paroles : celles-ci ont été transcrites depuis la voix, elles peuvent se tromper
+            await self.to_tvs({"t": "toast", "text": heard_note(lyrics)})
         elif lyrics.get("sure") is False:
             # clip remonté ou fiche de paroles d'une autre version : autant le savoir avant le premier couplet
             await self.to_tvs({"t": "toast", "text": "Paroles peut-être décalées : ↑ / ↓ pour les recaler"})
@@ -1476,6 +1480,7 @@ async def downloader(party: Party) -> None:
             elif load_cached_kara(item):
                 mark_ready(item)
                 party.wake_refiner.set()  # traitée avant l'alignement mot à mot : il a peut-être à faire
+                party.wake_hearer.set()   # restée sans paroles : le serveur de calcul sait peut-être les transcrire
             else:
                 item["stage"], item["step"] = "separate", "en attente du retrait de la voix"
                 item["eta"] = None
@@ -1513,6 +1518,8 @@ def prep_step(step: str, dur: float, remote: bool) -> tuple[str, float | None]:
         return "retrait de la voix", 0.9 * dur + 20
     if step == "paroles":
         return step, 0.05 * dur + 15
+    if step == "paroles à l'oreille":                # pas de fiche : le serveur de calcul transcrit la voix, 15 à 21 s
+        return step, 0.05 * dur + 25                 # (mesuré le 2026-12-22 sur trois chansons de 3 à 4 min)
     if step == "recalage des paroles":               # le modèle d'alignement écoute tout le morceau
         return step, 0.5 * dur + 5
     return step, None
@@ -1678,6 +1685,91 @@ async def refiner(party: Party) -> None:
             await party.to_tvs({"t": "lyrics", "qid": party.now["qid"], "lyrics": lyrics})
             if lyrics.get("rescue"):  # calage douteux rattrapé : les paroles viennent de sauter à l'écran
                 await party.to_tvs({"t": "toast", "text": "Paroles recalées sur la voix"})
+
+
+HEAR_EVERY = 60.0   # secondes entre deux demandes de transcription remises à plus tard (hearer)
+
+
+def heard_note(lyrics: dict) -> str:
+    """Le mot d'avertissement des écrans pour des paroles transcrites à l'oreille (processing.hear_lyrics)."""
+    return "Paroles transcrites à l'oreille : " + (
+        "il en manque, et elles peuvent se tromper" if lyrics.get("partial") else "elles peuvent se tromper")
+
+
+def unheard(item: dict | None) -> bool:
+    """Chanson de la soirée, prête, voix retirée, restée sans paroles, et dont la transcription reste à
+    demander : le serveur de calcul était pris ou éteint quand elle a été préparée, ou elle l'a été avant qu'il
+    sache transcrire (processing.hear_again). Il y faut sa voix isolée, donc le clip et sa version karaoké."""
+    if not item or item.get("mode") != "kara" or item.get("status") != "ready":
+        return False
+    lyrics = item.get("lyrics") or {}
+    return (not lyrics.get("found") and not lyrics.get("error") and "heard" not in lyrics
+            and (CACHE / f"{item['id']}.kara.mp4").exists() and (CACHE / f"{item['id']}.mp4").exists())
+
+
+async def hearer(party: Party) -> None:
+    """Paroles à l'oreille remises à plus tard. Une chanson sans fiche de paroles reçoit celles que le serveur
+    de calcul entend dans sa voix (processing.hear_lyrics) ; s'il était pris ou éteint à ce moment-là, elle
+    est prête sans paroles, et la demande est refaite ici, une fois par minute, tant que la chanson attend
+    son tour ou qu'elle joue. De même pour une chanson du cache traitée avant que le serveur sache transcrire :
+    la demande part dès qu'elle entre dans la file (`wake_hearer`). Les paroles arrivées remplacent « sans
+    paroles » dans la file ; l'écran qui joue la chanson les reçoit en cours de route, puis l'alignement mot à
+    mot passe derrière.
+    Tant que le serveur est pris, une seule question par minute (sa santé), et rien d'envoyé ; aucune requête
+    sans chanson à transcrire, sans serveur déclaré, ou transcription coupée dans calcul.txt. Le retrait de
+    la voix passe avant : rien n'est demandé pendant qu'une chanson de la soirée l'attend. Une chanson qui y
+    arrive pendant une transcription (quinze à vingt secondes) trouve le serveur pris et se fait sur ce poste."""
+    loop = asyncio.get_running_loop()
+    fails: dict[str, int] = {}   # demandes qui ont planté, par chanson : trois essais, pas plus
+
+    def voice_wanted() -> bool:  # une chanson de la soirée attend le retrait de sa voix (ou y passe)
+        return any(it.get("stage") == "separate" for it in list(party.queue))
+
+    while True:
+        try:
+            await asyncio.wait_for(party.wake_hearer.wait(), HEAR_EVERY)
+        except asyncio.TimeoutError:
+            pass
+        party.wake_hearer.clear()
+        try:
+            todo = [it for it in [party.now, *party.queue] if unheard(it) and fails.get(it["id"], 0) < 3]
+            if not todo or voice_wanted() or not await loop.run_in_executor(None, processing.hear_ready):
+                continue
+            asked: set[str] = set()
+            for item in todo:
+                vid = item["id"]
+                if vid in asked or voice_wanted():
+                    continue
+                asked.add(vid)
+                try:
+                    lyrics = await loop.run_in_executor(
+                        None, processing.hear_again, {**(item.get("info") or {}), "title": item["title"]},
+                        CACHE / f"{vid}.mp4", CACHE / f"{vid}.kara.mp4", CACHE / f"{vid}.lyrics.json")
+                except Exception:
+                    fails[vid] = fails.get(vid, 0) + 1
+                    log.exception("paroles à l'oreille de %s : demande abandonnée (essai %d sur 3)", vid, fails[vid])
+                    continue
+                if lyrics is None:
+                    continue   # serveur pris entre-temps : on redemandera
+                found = bool(lyrics.get("found"))
+                for it in [party.now, *party.queue]:
+                    if it and it["id"] == vid:
+                        it["lyrics"] = lyrics   # sans paroles et `heard` faux : écouté, rien à en tirer, on n'y revient pas
+                        if found and it.get("step") == "sans paroles":
+                            it["step"] = None
+                if not found:
+                    continue
+                log.info("paroles de %s transcrites après coup : %d lignes", item["title"], len(lyrics["lines"]))
+                party.save()
+                party.catalog_changed()   # la liste des chansons prêtes dit lesquelles ont des paroles
+                if party.now and party.now["id"] == vid:
+                    await party.to_tvs({"t": "lyrics", "qid": party.now["qid"], "lyrics": lyrics})
+                    if lyrics.get("heard"):
+                        await party.to_tvs({"t": "toast", "text": heard_note(lyrics)})
+                await party.broadcast()
+                party.wake_refiner.set()
+        except Exception:  # ne doit jamais arrêter la soirée
+            log.exception("paroles à l'oreille remises à plus tard : tour abandonné")
 
 
 async def youtube_watch() -> None:
@@ -1997,6 +2089,7 @@ def main() -> None:
         party.repick()   # file reprise alors que l'appli de la TV avait la main : arme la fin de son attente
         tasks = [asyncio.create_task(relay_client(party, token)), asyncio.create_task(downloader(party)),
                  asyncio.create_task(separator(party)), asyncio.create_task(refiner(party)),
+                 asyncio.create_task(hearer(party)),
                  asyncio.create_task(youtube_watch()), asyncio.create_task(level_restored(party)),
                  asyncio.create_task(leveller(party)), asyncio.create_task(party.refresh_catalog())]
         if args.amp != "non" and not AMP_OFF_FILE.exists():

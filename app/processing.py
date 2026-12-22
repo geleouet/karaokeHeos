@@ -58,6 +58,8 @@ _files_lock = threading.Lock()   # tenu le temps de lire ensemble deux fichiers 
 #   niveau = -16         niveau sonore commun des chansons, en LUFS (défaut LEVEL_TARGET ; 0 : pas de mise à niveau)
 #   priorite = 1         1 (défaut) : priorité normale le temps de préparer une chanson de la soirée, basse pour le
 #                        travail de fond ; 0 : toujours en priorité basse (karaoke.Party.tune_priority)
+#   transcription = 1    1 (défaut) : une chanson sans fiche de paroles reçoit celles que le serveur de calcul entend
+#                        dans la voix (hear_lyrics) ; 0 : elle reste sans paroles
 # Chaque retrait de voix ajoute une ligne à karaoke\calcul-temps.txt (secondes de calcul par seconde de musique et
 # réglages du moment) : de quoi comparer deux réglages sur de vraies chansons, en changeant le fichier entre deux.
 TUNING_FILE = Path(__file__).resolve().parent.parent / "calcul.txt"
@@ -180,16 +182,32 @@ class _NotOffered(ConnectionError):
     """Le serveur de calcul n'annonce pas le calcul demandé : ce n'est ni une panne ni une occupation."""
 
 
-def _remote_job(base: str, flac: bytes, music: float, route: str, need: str | None = None) -> tuple[bytes, dict]:
+def remote_offers(need: str) -> bool:
+    """Le serveur de calcul est-il joignable, libre, et annonce-t-il ce calcul (`align`, `transcribe`) ? Une
+    seule question (sa santé), rien n'est envoyé. Il peut encore refuser ensuite : sa carte a pu être prise."""
+    base = remote_base()
+    if base is None:
+        return False
+    try:
+        code, body = _remote_call(base, "GET", "/karaoke/health", timeout=2.0)
+    except OSError:
+        return False
+    health = _json(body) if code == 200 else {}
+    return bool(health.get("accepting")) and health.get(need) is True
+
+
+def _remote_job(base: str, flac, music: float, route: str, need: str | None = None) -> tuple[bytes, dict]:
     """Le contrat avec le serveur (celui que la session du serveur Voxtral a donné le 2026-12-21) : demande un
     calcul en envoyant le son à `route`, attend, rend (le fichier du résultat, le résultat du job).
       GET  /karaoke/health                       → {accepting, busy, queue, eta_s, align…} ; `accepting` faux : calcul ici
       POST /karaoke/separate?overlap=&shifts=&model=   corps = le FLAC → 202 {id, status, eta_s} ; 503 : GPU pris
       POST /karaoke/align                        corps = la voix seule, FLAC mono 16 kHz → 202, 503 de même ; le
                                                  serveur ne le fait que si sa santé dit `align` vrai (`need`)
+      POST /karaoke/transcribe?language=         de même (santé : `transcribe`) ; langue : auto, fr, en, ru…
       GET  /karaoke/jobs/{id}                    → {status: QUEUED|RUNNING|DONE|ERROR|CANCELLED, eta_s, result}
       GET  /karaoke/jobs/{id}/file               → séparation : FLAC 16 bits à 4 canaux, voix G D, accompagnement
-                                                 G D ; alignement : tableau .npy des émissions (remote_emissions)
+                                                 G D ; alignement : tableau .npy des émissions (remote_emissions) ;
+                                                 transcription : JSON, segments et mots datés (remote_transcribe)
       DELETE /karaoke/jobs/{id}                  → annule
     ConnectionError quand le serveur est injoignable, occupé, ou que sa file est trop longue : rien n'est perdu, on
     redemandera à la chanson suivante (_NotOffered : il ne fait pas ce calcul). Toute autre erreur est un échec
@@ -204,7 +222,8 @@ def _remote_job(base: str, flac: bytes, music: float, route: str, need: str | No
     if code != 200 or not health.get("accepting"):
         raise ConnectionError(f"indisponible (santé {code} : {str(health.get('busy') or health.get('status') or '')[:80]})")
     budget = REMOTE_WAIT + music / 4
-    code, body = _remote_call(base, "POST", route, flac, "audio/flac", timeout=60.0)
+    # `flac` peut être une fonction qui rend le son : il n'est alors encodé qu'une fois le serveur reconnu libre
+    code, body = _remote_call(base, "POST", route, flac() if callable(flac) else flac, "audio/flac", timeout=60.0)
     state = _json(body)
     if code == 503:
         raise ConnectionError(f"occupé ({str(state.get('message') or '')[:80]})")
@@ -1351,7 +1370,10 @@ def process_clip(video: Path, out_video: Path, out_lyrics: Path, info: dict, thr
     said = None
     try:
         # Tout de suite au niveau sonore commun, avec le clip à 35 % de voix et la voix seule : un seul encodage.
-        said = level_first(video, wav, kara, out_video, out_lyrics if word_model_ready() else None)
+        # La voix seule est gardée pour qui l'écoutera : le modèle d'alignement de ce poste, ou le serveur de
+        # calcul (alignement, transcription des chansons sans fiche de paroles).
+        said = level_first(video, wav, kara, out_video,
+                           out_lyrics if word_model_ready() or remote_base() is not None else None)
     except Exception as e:
         log.warning("%s : mise à niveau dès le premier encodage abandonnée, on écrit comme avant : %s",
                     out_video.name, str(e)[:300])
@@ -1372,7 +1394,21 @@ def process_clip(video: Path, out_video: Path, out_lyrics: Path, info: dict, thr
         log.exception("paroles de %s non préparées", out_lyrics.name)
         lyrics = {"found": False, "lines": [], "offset": 0.0, "error": True}
         out_lyrics.write_text(json.dumps(lyrics, ensure_ascii=False), encoding="utf-8")
-    if not lyrics.get("found"):
+    later = False
+    if not lyrics.get("found") and not lyrics.get("error") and can_hear():
+        # Aucune fiche de paroles : celles que le serveur de calcul entend dans la voix, s'il sait transcrire.
+        try:
+            keep = out_lyrics.with_suffix(".voice.npy")
+            # sans voix gardée, le clip moins sa version karaoké, tant qu'ils sont au même niveau (said à None)
+            voice = np.load(keep).astype(np.float32) if keep.exists() else vocals_16k(video, out_video) if said is None else None
+            heard = None if voice is None else hear_lyrics(info, voice, active, out_lyrics, on_step)
+            if heard is not None:
+                lyrics = heard
+            else:
+                later = True   # serveur pris ou éteint : hear_again le redemandera, la voix reste gardée pour lui
+        except Exception:   # la chanson passe sans paroles, comme avant
+            log.exception("transcription de %s abandonnée", out_lyrics.name)
+    if not lyrics.get("found") and not later:
         out_lyrics.with_suffix(".voice.npy").unlink(missing_ok=True)   # pas de paroles : rien à aligner
     return lyrics
 
@@ -1468,8 +1504,264 @@ def attach_lyrics(info: dict, active: np.ndarray | None, out_lyrics: Path, on_st
             lyrics["check"] = True
             log.info("fiche de %.0f s pour un clip de %.0f s : elle vient d'une version plus longue, le modèle "
                      "d'alignement vérifiera ses temps avant le premier passage", length, clip)
+    if not lyrics["found"] and active is not None:
+        # Toujours pas de fiche : des paroles transcrites à l'oreille pour ce clip (hear_lyrics) restent en
+        # place, un recalage (recaler.py) ne doit pas les remplacer par « introuvables ».
+        try:
+            old = json.loads(out_lyrics.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            old = None
+        if isinstance(old, dict) and old.get("found") and old.get("heard") and old.get("lines"):
+            return old
     out_lyrics.write_text(json.dumps(lyrics, ensure_ascii=False), encoding="utf-8")
     return lyrics
+
+
+# ---------- paroles transcrites à l'oreille : quand aucune fiche de paroles n'existe ----------
+# Sans fiche LRCLIB (ni synchronisée ni texte seul), une chanson passait sans paroles. Le serveur de calcul de
+# la maison sait transcrire la voix isolée (Whisper large-v3, route /karaoke/transcribe, voir _remote_job) :
+# quinze à vingt secondes pour une chanson. Mesuré le 2026-12-22 sur trois chansons dont les paroles sont
+# connues : 93 % des mots retrouvés pour une chanson russe posée, 88 % pour une chanson anglaise, 71 % pour un
+# morceau français au débit très rapide ; 88 à 97 % des mots affichés sont justes. (Le premier réglage du
+# serveur filtrait les silences avant d'écouter, et le chant rapide passait pour du silence : 23 % des mots
+# du morceau français, des couplets entiers manquaient.) Ce sont donc des paroles approximatives, annoncées
+# comme telles à l'écran (`heard` dans le fichier de paroles), et `partial` quand elles laissent de côté une
+# bonne part du chant. Leurs temps viennent du modèle (0,2 à 0,3 s d'avance en médiane) : l'alignement mot à
+# mot repasse derrière, comme pour toute chanson, et remet plus de neuf mots sur dix à moins de 0,3 s de
+# l'instant que leur donne la fiche connue, alignée de la même façon.
+# Le serveur est souvent pris, sa carte sert à autre chose : la chanson est alors prête sans paroles, sa voix
+# seule reste gardée, et la demande est refaite plus tard (hear_again, karaoke.hearer).
+# « transcription = 0 » dans calcul.txt : jamais de transcription, une chanson sans fiche reste sans paroles.
+HEARD_LANGS = ("fr", "en", "ru", "de", "es", "it", "pt", "uk")   # ce que le serveur accepte, en plus de « auto »
+HEARD_LINE = 42      # longueur visée d'une ligne affichée, en caractères : au-delà, la phrase est coupée
+HEARD_GAP = 2.0      # silence entre deux mots d'une même phrase qui fait passer à la ligne (s) ; à 0,9 s, une
+#                      note tenue coupait la phrase : un quart de lignes d'un seul mot sur la chanson anglaise
+HEARD_PARTIAL = 0.7  # part du chant couverte par les lignes en dessous de laquelle les paroles sont « partielles »
+#                      (mesuré : 94 % pour la chanson russe, 90 % pour l'anglaise, 87 % pour la française ; 96, 62
+#                      et 30 % avec le premier réglage du serveur, qui laissait de côté des passages entiers)
+# ce qu'un modèle de transcription « entend » là où personne ne chante : des génériques de sous-titres
+_HEARD_JUNK = re.compile(r"sous-?titr|amara\.org|merci d'avoir regard|thanks? for watching|subtitles? by|"
+                         r"субтитр|продолжение следует", re.I)
+_transcribe_off_until = 0.0   # après un échec du serveur sur une transcription, on ne lui en redemande pas avant
+
+
+def can_hear() -> bool:
+    """Une transcription sera-t-elle demandée pour une chanson sans fiche de paroles ? Il faut un serveur de
+    calcul déclaré, et que calcul.txt ne la coupe pas. Le serveur peut encore ne pas la proposer, ou refuser."""
+    return bool(tuning().get("transcription", 1)) and remote_base() is not None
+
+
+def hear_ready() -> bool:
+    """Une transcription peut-elle être demandée tout de suite ? Pas coupée (calcul.txt), serveur déclaré, pas
+    laissé de côté après un échec, libre, et qui transcrit : une question au serveur (sa santé), rien d'envoyé."""
+    return can_hear() and time.monotonic() >= _transcribe_off_until and remote_offers("transcribe")
+
+
+def remote_transcribe(wav: np.ndarray, language: str = "auto") -> dict | None:
+    """Ce que le serveur de calcul entend dans la voix seule (mono, WORD_SR) : {language, duration, model,
+    segments: [{start, end, text, words: [{start, end, word, probability}]}]}, temps en secondes. None : pas de
+    serveur déclaré, serveur qui n'annonce pas ce calcul (`transcribe` dans sa santé), occupé, en panne, ou
+    réponse qui n'est pas une transcription. La chanson reste alors sans paroles : rien ne dépend du serveur."""
+    global _transcribe_off_until
+    base = remote_base()
+    if base is None or len(wav) < WORD_SR or time.monotonic() < _transcribe_off_until:
+        return None
+    music, t0 = len(wav) / WORD_SR, time.monotonic()
+    try:
+        peak = float(np.abs(wav).max())
+        if not peak > 0:
+            return None
+        lang = language if language in HEARD_LANGS else "auto"
+        # la voix n'est encodée qu'une fois le serveur reconnu libre : hear_again repose la question chaque minute
+        data, _ = _remote_job(base, lambda: _flac((wav * (0.9 / peak))[None], WORD_SR), music,
+                              f"/karaoke/transcribe?language={lang}", "transcribe")
+        heard = json.loads(data)
+        if not isinstance(heard, dict) or not isinstance(heard.get("segments"), list):
+            raise ValueError("la réponse n'est pas une transcription")
+    except _NotOffered:
+        return None
+    except ConnectionError as e:   # rien n'a été calculé : on redemandera à la chanson suivante
+        log.info("pas de transcription, serveur de calcul : %s", e)
+        return None
+    except Exception as e:
+        _transcribe_off_until = time.monotonic() + REMOTE_PAUSE
+        log.warning("pas de transcription, le serveur de calcul a échoué (laissé de côté %d min) : %s",
+                    REMOTE_PAUSE // 60, str(e)[:300])
+        return None
+    log.info("voix transcrite par le serveur de calcul : %.0f s de chant en %.1f s", music, time.monotonic() - t0)
+    return heard
+
+
+def _sung(active: np.ndarray, start: float, end: float) -> bool:
+    """Quelqu'un chante-t-il entre ces deux instants (un quart du temps au moins, à 0,2 s près) ?"""
+    lo, hi = max(0, int((start - 0.2) / HOP)), min(len(active), int((end + 0.2) / HOP) + 1)
+    return hi > lo and float(active[lo:hi].mean()) >= 0.25
+
+
+def _heard_split(words: list[tuple[str, float, float]]) -> list[list[tuple[str, float, float]]]:
+    """Une phrase transcrite (mot, début, fin) coupée en lignes de longueurs voisines, d'à peu près HEARD_LINE
+    caractères au plus (dix de plus s'il le faut pour couper après une virgule, ce qu'on préfère)."""
+    size = sum(len(w[0]) + 1 for w in words) - 1
+    parts = -(-size // HEARD_LINE)
+    if parts <= 1 or len(words) < 2:
+        return [words]
+    cum, n = [], 0
+    for tok, _, _ in words:
+        n += len(tok) + 1
+        cum.append(n - 1)          # longueur du texte jusqu'à ce mot compris
+    rows, start, done = [], 0, 0   # done : caractères déjà rangés dans les lignes faites
+    for k in range(1, parts):
+        fits = [i for i in range(start, len(words) - 1) if cum[i] - done <= HEARD_LINE + 10]
+        if not fits:
+            if start >= len(words) - 1:
+                break
+            fits = [start]         # un mot plus long qu'une ligne : seul sur la sienne
+        ideal = k * size / parts
+        best = min(fits, key=lambda i: abs(cum[i] - ideal) - (12 if words[i][0][-1] in ",;:" else 0))
+        rows.append(words[start: best + 1])
+        start, done = best + 1, cum[best] + 1
+    tail = words[start:]
+    if sum(len(w[0]) + 1 for w in tail) - 1 > HEARD_LINE + 10:   # les coupes ont glissé vers le début : on recoupe
+        return rows + _heard_split(tail)
+    return rows + [tail] if tail else rows
+
+
+def heard_lines(heard: dict, active: np.ndarray | None = None) -> list[dict]:
+    """Les lignes à afficher tirées d'une transcription (remote_transcribe) : {t, end, text, w}, `w` étant le
+    début de chaque mot. On passe à la ligne à la fin d'une phrase, à un silence de HEARD_GAP, et dans une
+    phrase trop longue (_heard_split). Est écarté ce qui n'est pas du chant : un générique de sous-titres
+    (_HEARD_JUNK), un segment dont le modèle doute fort, ou placé là où personne ne chante (`active`, le masque
+    de vocal_activity). La réponse du serveur est lue comme une donnée : tout champ mal formé est ignoré."""
+    rows: list[list[tuple[str, float, float]]] = []
+    for seg in heard.get("segments") or []:
+        if not isinstance(seg, dict) or _HEARD_JUNK.search(str(seg.get("text") or "")):
+            continue
+        words: list[tuple[str, float, float]] = []
+        doubt: list[float] = []
+        for w in seg.get("words") or []:
+            try:
+                tok, a, b = str(w["word"]).strip(), float(w["start"]), float(w["end"])
+                doubt.append(float(w.get("probability", 1.0)))
+            except (AttributeError, KeyError, TypeError, ValueError):
+                continue
+            if not tok or not 0 <= a <= b < 36000:
+                continue
+            parts = tok.split()
+            for k, part in enumerate(parts):   # un « mot » fait de plusieurs : les temps au prorata
+                if any(ch.isalnum() for ch in part):
+                    words.append((part[:60], a + (b - a) * k / len(parts), a + (b - a) * (k + 1) / len(parts)))
+                elif words:                    # ponctuation seule : collée au mot d'avant
+                    words[-1] = (words[-1][0] + part[:3], words[-1][1], words[-1][2])
+        if not words or (doubt and float(np.mean(doubt)) < 0.3):
+            continue
+        if active is not None and not _sung(active, words[0][1], words[-1][2]):
+            continue
+        phrase: list[tuple[str, float, float]] = []
+        for word in words:
+            if phrase and (word[1] - phrase[-1][2] > HEARD_GAP or phrase[-1][0][-1] in ".!?…"):
+                rows += _heard_split(phrase)
+                phrase = []
+            phrase.append(word)
+        rows += _heard_split(phrase)
+    rows.sort(key=lambda r: r[0][1])
+    lines = []
+    for k, row in enumerate(rows):
+        text = " ".join(w[0] for w in row).rstrip(" ,;:.")
+        if not text:
+            continue
+        t, end = row[0][1], row[-1][2]
+        if k + 1 < len(rows):
+            end = min(end, rows[k + 1][0][1])
+        if lines and t < lines[-1]["t"] + 0.05:   # deux lignes au même instant : le modèle bégaie, on garde la première
+            continue
+        lines.append({"t": round(t, 2), "end": round(max(end, t + 0.2), 2), "text": text[:1].upper() + text[1:],
+                      "w": [round(max(w[1], t), 2) for w in row]})
+    return lines
+
+
+def hear_lyrics(info: dict, voice: np.ndarray, active: np.ndarray | None, out_lyrics: Path,
+                on_step=lambda s: None) -> dict | None:
+    """Faute de fiche de paroles : celles que le serveur de calcul entend dans la voix isolée (`voice`, mono
+    WORD_SR), écrites dans `out_lyrics` et rendues. None quand la transcription n'a pas pu se faire —
+    coupée (calcul.txt), pas de serveur, serveur qui ne transcrit pas ou qui est pris — : rien n'est écrit,
+    la chanson reste sans paroles comme avant, et hear_again pourra la redemander. Quand le serveur a
+    écouté mais qu'il n'y a pas de quoi faire des paroles (morceau instrumental…), le fichier dit
+    `found` faux et `heard` faux : on n'y reviendra pas.
+    Dans des paroles transcrites : `heard` vrai (les écrans l'annoncent), `language` (celle que le modèle a
+    reconnue), `partial` quand les lignes couvrent moins de HEARD_PARTIAL du temps chanté."""
+    if not can_hear():
+        return None
+    on_step("paroles à l'oreille")
+    named = " ".join(str(info.get(k) or "") for k in ("title", "artist", "track"))
+    heard = remote_transcribe(voice, "ru" if CYR.search(named) else "auto")   # un titre en cyrillique : du russe
+    if heard is None:
+        return None
+    lines = heard_lines(heard, active)
+    words = sum(len(ln["w"]) for ln in lines)
+    if len(lines) < 4 or words < 12:
+        log.info("transcription écartée : %d ligne(s), %d mot(s), trop peu pour des paroles", len(lines), words)
+        lyrics = {"found": False, "lines": [], "offset": 0.0, "heard": False}
+        _write_json(out_lyrics, lyrics)
+        return lyrics
+    cover = None
+    if active is not None and active.any():
+        shown = np.zeros(len(active), bool)
+        for ln in lines:
+            shown[max(0, int((ln["t"] - 0.3) / HOP)): int((ln["end"] + 0.3) / HOP) + 1] = True
+        cover = float((active & shown).sum() / active.sum())
+    for ln in lines:
+        tr = transliterate(ln["text"])
+        if tr:
+            ln["tr"] = tr
+    rev = hashlib.md5(",".join(f"{ln['t']:.2f}" for ln in lines).encode()).hexdigest()[:8]
+    lyrics = {"found": True, "heard": True, "language": str(heard.get("language") or "")[:8] or None, "artist": None,
+              "track": None, "lrclib": None, "length": None, "offset": 0.0, "confidence": cover, "accord": None,
+              "anchors": None, "sure": True, "rev": rev, "lines": lines}
+    if cover is not None and cover < HEARD_PARTIAL:
+        lyrics["partial"] = True
+    _write_json(out_lyrics, lyrics)   # d'un coup : karaoke.hearer l'écrit pendant que l'appli lit le cache
+    log.info("paroles transcrites à l'oreille : %d lignes, %d mots, langue %s%s", len(lines), words,
+             lyrics["language"] or "inconnue",
+             "" if cover is None else f", {cover * 100:.0f} % du chant couvert" + (" : PARTIELLES" if cover < HEARD_PARTIAL else ""))
+    return lyrics
+
+
+def hear_again(info: dict, original: Path, kara: Path, lyrics_path: Path) -> dict | None:
+    """Paroles à l'oreille remises à plus tard, pour une chanson déjà traitée et restée sans paroles : sa
+    transcription n'a pas pu se faire à la préparation (serveur de calcul pris ou éteint), ou la chanson a été
+    traitée avant que le serveur sache transcrire. Rend les paroles telles qu'elles sont désormais dans le
+    fichier quand la question est réglée : elles viennent d'être transcrites, le serveur a écouté sans rien
+    en tirer (`heard` faux), ou il n'y avait rien à demander (paroles déjà là, serveur déjà entendu, recherche
+    de fiche en échec). None quand il faudra redemander : transcription coupée, serveur pris, éteint ou qui
+    ne transcrit pas, fichier de paroles illisible, son du clip en cours de mise à niveau.
+    Qui appelle chaque minute pose d'abord la question à hear_ready : ici la voix est lue avant le serveur."""
+    try:
+        lyrics = json.loads(lyrics_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(lyrics, dict):
+        return None
+    if lyrics.get("found") or lyrics.get("error") or "heard" in lyrics:
+        return lyrics
+    if not can_hear():
+        return None
+    keep, act = lyrics_path.with_suffix(".voice.npy"), lyrics_path.with_suffix(".activity.npy")
+    if keep.exists():
+        voice = np.load(keep).astype(np.float32)
+    else:
+        # Voix non gardée (chanson d'une soirée passée) : le clip moins sa version karaoké, ce que l'alignement
+        # mot à mot écoute aussi. Pas tant qu'une mise à niveau du son n'a mis en place qu'un des deux fichiers.
+        try:
+            marker = lyrics_path.with_name(lyrics_path.name[:-len(".lyrics.json")] + ".niveau.json")
+            if json.loads(marker.read_text(encoding="utf-8")).get("pending"):
+                return None
+        except (OSError, ValueError, AttributeError):
+            pass
+        voice = vocals_16k(original, kara)
+    heard = hear_lyrics(info, voice, np.load(act) if act.exists() else None, lyrics_path)
+    if heard is not None and not heard.get("found"):
+        keep.unlink(missing_ok=True)   # écouté, rien à en tirer : plus rien à aligner non plus
+    return heard
 
 
 # ---------- alignement mot à mot : deuxième passe, après le calage ligne à ligne ----------
@@ -2009,6 +2301,14 @@ def word_align(original: Path, kara: Path, lyrics_path: Path, threads: int, stop
     if "base" in lyrics and len(lyrics["base"]) == len(lines):
         for ln, (t, end) in zip(lines, lyrics["base"]):
             ln["t"], ln["end"] = t, end
+    # Paroles transcrites à l'oreille (hear_lyrics) : leurs lignes portent déjà des temps de mots, ceux de la
+    # transcription. Ils sont gardés à part (`heard_w`) : une ligne que le modèle d'alignement ne suit pas les
+    # retrouve à la fin, au lieu de retomber sur un balayage régulier.
+    heard_w = None
+    if lyrics.get("heard"):
+        heard_w = lyrics.get("heard_w")
+        if not isinstance(heard_w, list) or len(heard_w) != len(lines):
+            heard_w = lyrics["heard_w"] = [ln.get("w") for ln in lines]
     for ln in lines:
         ln.pop("w", None)
         ln.pop("p", None)
@@ -2061,6 +2361,10 @@ def word_align(original: Path, kara: Path, lyrics_path: Path, threads: int, stop
     inside = [ln for ln in lines if ln["t"] < len(emis) / WORD_RATE - 1]   # les lignes qui tombent dans le clip
     aligned = align_words(emis, inside) if inside and not lyrics.get("loose") else None
     done = apply_words(inside, aligned) if aligned else 0
+    if heard_w and shifts is None:
+        for ln, w in zip(lines, heard_w):   # ligne non suivie : elle garde les temps de mots de la transcription
+            if "w" not in ln and isinstance(w, list) and len(w) == len(ln["text"].split()):
+                ln["w"] = w
     if shifts is not None or untimed or unsure:
         lyrics["sure"] = bool(inside and not lyrics.get("loose") and done >= 0.5 * len(inside))
         if act.exists() and (shifts is not None or untimed):

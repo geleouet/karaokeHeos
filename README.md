@@ -36,6 +36,10 @@ téléphones ── HTTPS / WebSocket ──> relais (relay/, sur un serveur joi
 - Une vidéo déjà en karaoké passe telle quelle. Pour un clip original : retrait de la voix (Demucs), paroles
   cherchées sur LRCLIB, calées sur la voix ligne à ligne puis mot à mot (modèle MMS_FA), translittération du
   russe à la française.
+- Chanson sans fiche de paroles : si un serveur de calcul est déclaré et qu'il sait transcrire, les paroles
+  sont celles qu'il entend dans la voix isolée, annoncées à l'écran comme « transcrites à l'oreille ». S'il
+  est pris au moment de la préparation, la chanson est prête sans paroles et l'appli redemande une fois par
+  minute tant qu'elle attend son tour ou qu'elle joue (`transcription = 0` dans `calcul.txt` pour s'en passer).
 - Trois niveaux de voix par chanson (voix retirée, voix à 35 %, voix d'origine) ; sur l'écran Chrome, réglage
   continu pendant la chanson, aux touches `+` et `-` du clavier.
 - Aide à la saisie « artiste — titre » par l'annuaire public de Deezer.
@@ -109,12 +113,13 @@ paroles et l'affichage sur deux lignes.
 |---|---|
 | `host-token.txt` | secret partagé avec le relais |
 | `yt-cookies.txt` | session YouTube de l'appli, quand YouTube refuse les téléchargements anonymes |
-| `voxtral.txt`, `voxtral-token.txt` | serveur de calcul distant pour le retrait de la voix, s'il y en a un |
+| `voxtral.txt`, `voxtral-token.txt` | serveur de calcul distant, s'il y en a un : retrait de la voix, écoute pour le mot à mot, transcription des chansons sans fiche de paroles (contrat en tête de `_remote_job`, dans `app/processing.py`) |
 | `ampli-max.txt`, `sans-ampli.txt` | plafond de volume de l'ampli ; ne pas toucher à l'ampli du tout |
 | `sans-tri-llm.txt` | couper le tri des résultats par Gemini |
 
 La clé Gemini se donne par la variable d'environnement `KARAOKE_GEMINI_KEY` (ou `GEMINI_API_KEY`).
-`calcul.txt`, versionné, règle le retrait de la voix (fils d'exécution, recouvrement, niveau sonore, priorité).
+`calcul.txt`, versionné, règle le calcul (fils d'exécution, recouvrement, niveau sonore, priorité,
+transcription des chansons sans fiche de paroles).
 `cache/` (chansons, file d'attente, liste de préparation), `models/`, `sauvegardes/` et `journal/` ne sont pas
 versionnés.
 
@@ -125,3 +130,7 @@ versionnés.
 - Sur la TV, changer le niveau de voix change de fichier vidéo : 4 à 5 secondes de coupure.
 - YouTube bloque par périodes les téléchargements ; Rutube est la source qui n'en dépend pas.
 - Le calage mot à mot suit bien une voix seule ou du rap, mal les chœurs et les refrains à plusieurs voix.
+- Les paroles transcrites à l'oreille sont approximatives : mesuré sur trois chansons aux paroles connues,
+  93 % des mots retrouvés pour une chanson russe posée, 88 % pour une chanson anglaise, 71 % pour un morceau
+  français au débit très rapide, et 3 à 12 % des mots affichés sont faux. Sans serveur de calcul, pas de
+  transcription : la chanson passe sans paroles.

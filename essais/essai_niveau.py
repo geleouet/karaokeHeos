@@ -268,6 +268,7 @@ class Salle:
     def __init__(self):
         self.queue, self.now, self.resumed = [], None, None
         self.wake_downloader, self.wake_separator, self.wake_refiner = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        self.wake_hearer = asyncio.Event()   # paroles à l'oreille remises à plus tard (karaoke.hearer)
         self.steps, self.dropped = [], []
 
     async def broadcast(self):

@@ -460,7 +460,48 @@ async def scenario(tab: Onglet, http: aiohttp.ClientSession, party, connexions: 
     c.verifier(party.listen is None and v["ecran"] == "idle" and v["barre"] is None, "l'ampli s'arrête : retour à l'accueil", v["ecran"])
     party.amp = None
 
-    c.titre("7. la page elle-même")
+    c.titre("7. chanson sans fiche de paroles : celles transcrites à l'oreille arrivent en route, puis sont annoncées")
+    etiquette_js = "document.getElementById('ilTag').textContent"
+    feuille_js = "JSON.stringify([document.getElementById('sheet').classList.contains('on'), document.querySelectorAll('#sheet .s-line').length])"
+    sans = {"qid": 2, "id": VID, "title": "Groupe Essai - La Chanson du banc", "mode": "kara", "duration": DUREE, "by": "Essai",
+            "uid": "u1", "status": "ready", "stage": "ready", "step": "sans paroles", "lyrics": {"found": False, "lines": [], "offset": 0.0}}
+    party.queue.append(sans)
+    await party.maybe_start()
+    await asyncio.sleep(0.6)
+    etiquette = await tab.js(etiquette_js)
+    c.verifier(party.now is sans and "introuvables" in (etiquette or ""), "elle est annoncée sans paroles", etiquette)
+    parti, fin = False, time.monotonic() + 30
+    while time.monotonic() < fin and not parti:
+        await asyncio.sleep(0.2)
+        v = await tab.vu()
+        parti = v["ecran"] == "play" and not v["video"]["pause"] and v["video"]["t"] > 0.1
+    feuille = json.loads(await tab.js(feuille_js))
+    c.verifier(parti and feuille == [False, 0], "le clip joue sans feuille de paroles", feuille)
+    entendues = {**PAROLES, "heard": True, "partial": True}
+    sans["lyrics"] = entendues
+    await party.to_tvs({"t": "lyrics", "qid": 2, "lyrics": entendues})   # ce que karaoke.hearer envoie quand elles arrivent
+    await party.to_tvs({"t": "toast", "text": K.heard_note(entendues)})
+    await asyncio.sleep(0.5)
+    feuille, v = json.loads(await tab.js(feuille_js)), await tab.vu()
+    c.verifier(feuille == [True, len(LIGNES)] and v["ecran"] == "play" and not v["video"]["pause"],
+               f"les paroles arrivent en route : la feuille apparaît avec ses {len(LIGNES)} lignes, le clip continue", (feuille, v["ecran"]))
+    c.verifier(v["toast"] == K.heard_note(entendues) and "il en manque" in v["toast"], "… avec un mot qui dit ce qu'elles valent", v["toast"])
+    await party.advance(2)
+    await asyncio.sleep(0.5)
+    encore = {**sans, "qid": 3, "step": None, "lyrics": {**PAROLES, "heard": True}}
+    party.queue.append(encore)
+    await party.maybe_start()
+    await asyncio.sleep(0.6)
+    etiquette, v = await tab.js(etiquette_js), await tab.vu()
+    c.verifier(party.now is encore and v["ecran"] == "interlude" and (etiquette or "").endswith("paroles transcrites à l'oreille"),
+               "à son passage suivant, l'annonce de la chanson dit d'où viennent les paroles", etiquette)
+    c.verifier(v["toast"] == K.heard_note(encore["lyrics"]), "… et le mot d'avertissement revient au départ", v["toast"])
+    await party.advance(3)
+    await asyncio.sleep(0.5)
+    v = await tab.vu()
+    c.verifier(party.now is None and v["ecran"] == "idle", "chanson passée : retour à l'accueil", v["ecran"])
+
+    c.titre("8. la page elle-même")
     await tab.vu()   # laisse arriver les dernières erreurs
     c.verifier(not tab.erreurs, "aucune erreur JavaScript du début à la fin", tab.erreurs[:3])
 

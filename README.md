@@ -82,7 +82,7 @@ téléphones ── HTTPS / WebSocket ──> relais (relay/, sur un serveur joi
 |---|---|
 | `app/` | appli du PC : `karaoke.py` (file, écrans, relais, liste de préparation), `sources.py` (recherche et téléchargement), `processing.py` (voix, paroles, calage, niveau sonore), `heos.py` (ampli), `deezer.py` (aide à la saisie, lecture d'une playlist), `recaler.py` (rejouer le calage sur le cache), `static/tv.html` (écran Chrome), `static/preparer.html` (préparation à l'avance), `start.ps1` et `kiosque.ps1` (lancement sur l'écran du PC) |
 | `relay/` | relais des téléphones : `relay.py`, pages `static/`, unité systemd `karaoke-relay.service`, blocs nginx `nginx-karaoke.conf`, modèle `relay.env.exemple`, et `README.md` : le serveur en service, comment le remonter |
-| `tv-orsay/` | écran pour TV Samsung « Orsay » (2014) : `widget/` (coquille installée sur la TV), `live/boot.js` (l'écran, rechargé à chaque lancement), `sync_server.py` (serveur du port 80), `start-tv.ps1` et `ecran.ps1` (lancement, choix de l'écran), `sondes/` (mesures du moteur de la TV), `essais/` (banc d'essai sous node) |
+| `tv-orsay/` | écran pour TV Samsung « Orsay » (2014) : `widget/` (coquille installée sur la TV), `live/boot.js` (l'écran, rechargé à chaque lancement), `sync_server.py` (serveur du port 80), `start-tv.ps1` et `ecran.ps1` (lancement, choix de l'écran), `sondes/` (mesures du moteur de la TV), `essais/` (banc d'essai sous node, et `apercu.html` : l'écran de la TV regardé sur le PC) |
 | `src/`, `pom.xml` | première version de 2024, en Java : paroles du morceau joué par l'ampli HEOS. Gardée telle quelle, sans lien avec le reste. |
 
 Les protocoles sont décrits en tête de `relay/relay.py`, de `app/karaoke.py` et de `tv-orsay/live/boot.js`.

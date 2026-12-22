@@ -45,6 +45,10 @@ Object.defineProperty(FakeEl.prototype, "offsetLeft", { get: function () { retur
 Object.defineProperty(FakeEl.prototype, "offsetTop", { get: function () { return place(this).top; } });
 Object.defineProperty(FakeEl.prototype, "offsetHeight", { get: function () { return /^s-line/.test(this.className) ? 50 : (this.children.length ? 42 : 0); } });
 Object.defineProperty(FakeEl.prototype, "clientHeight", { get: function () { return 300; } });
+// Largeur d'une feuille de paroles, pour l'équilibrage des lignes trop longues (balance), qui la compare à la
+// largeur du texte écrit sur une seule ligne (offsetWidth ci-dessus). La fausse mise en page ne tient pas compte
+// de la largeur que balance donne ensuite au bloc : on vérifie seulement laquelle.
+Object.defineProperty(FakeEl.prototype, "clientWidth", { get: function () { return WRAP; } });
 
 var byId = {};
 var doc = {
@@ -76,6 +80,8 @@ var sb = {
   // l'intermède (une seconde par pas) est accéléré 20 fois ; le reste garde son rythme
   setInterval: function (f, ms) { return setInterval(f, ms === 1000 ? 50 : ms); },
   requestAnimationFrame: function (f) { return setTimeout(f, 20); },
+  // tailles de texte d'une feuille balayée : 30 px pour une ligne de paroles, 18 px pour sa phonétique
+  getComputedStyle: function (e) { return { fontSize: e.className === "s-tr" ? "18px" : "30px" }; },
   performance: {}, history: {}
 };
 sb.window = sb;
@@ -233,7 +239,7 @@ function tvStarts() { video.fire("playing"); sim.playing = true; }
   function sweepOf(box) {
     return box.children.filter(function (c) { return c.tag === "span"; }).map(function (c) {
       var f = c.children.filter(function (x) { return x.className === "s-fill"; })[0];
-      return f ? String(f.style.width || "").replace("%", "") : (/ffb347 ([0-9.]+)%/.exec(c.style.backgroundImage || "") || [])[1];
+      return f ? String(f.style.width || "").replace("%", "") : (/#ffbe55 ([0-9.]+)%/.exec(c.style.backgroundImage || "") || [])[1];
     }).join("|");
   }
   var looseLy = { found: true, loose: true, untimed: true, rev: "dd44", lines: [
@@ -242,7 +248,7 @@ function tvStarts() { video.fire("playing"); sim.playing = true; }
   var n4 = song(4, false);
   n4.lyrics = looseLy;
   lastWs.onmessage({ data: JSON.stringify(stateWith(n4)) });
-  check("paroles à l'estime : annoncées sur l'écran « Au micro »", byId.ilTag.textContent === "Voix retirée · paroles sans repères de temps", byId.ilTag.textContent);
+  check("paroles à l'estime : annoncées sur l'écran « C'est au tour de »", byId.ilTag.textContent === "Voix retirée · paroles sans repères de temps", byId.ilTag.textContent);
   await wait(60);
   check("pas de barre d'avancement pendant l'intermède", !on("prog"));
   await wait(540);
@@ -357,7 +363,217 @@ function tvStarts() { video.fire("playing"); sim.playing = true; }
   lastWs.onmessage({ data: JSON.stringify(stateWith(null)) });
   await wait(300);
   check("fin de la veille tracée une fois, pas de trace répétée", has("veille") === 2 && has("veille", function (r) { return r.qui === ""; }) === 1, String(has("veille")));
-  check("aucune erreur JS, aucune erreur de feuille ni d'écoute", has("erreur JS") + has("feuille : erreur") + has("écoute : erreur") + has("horloge figée") === 0, JSON.stringify(reports.filter(function (r) { return /erreur/.test(r.ev); })));
+
+  // ---------- réglages depuis les téléphones (message « ctl ») ----------
+  function ctl(what, dir, qid, by) { lastWs.onmessage({ data: JSON.stringify({ t: "ctl", "do": what, dir: dir, qid: qid, by: by }) }); }
+  function toastOn() { return /(^| )show( |$)/.test(byId.toast.className); }
+  function voix(pct) { return has("voix", function (r) { return r.niveau === pct; }); }
+  var SRC = "http://pc/media/" + ID, ADJ = "lyr-adj:/media/" + ID + ".kara.mp4";
+  check("la liaison annonce que l'écran sait appliquer les réglages (ctl=1)", /\/ws\/tv\?ctl=1$/.test(lastWs.url), lastWs.url);
+  var n7 = song(7, true);
+  n7.src = "/media/" + ID + ".v35.mp4";
+  lastWs.onmessage({ data: JSON.stringify(stateWith(n7)) });
+  await wait(100);
+  ctl("pause", 0, 7, "Léa");
+  ctl("pause", 0, 7, "Léa");
+  check("réglage pendant l'écran « C'est au tour de » : sans effet, tracé une seule fois", has("réglage ignoré") === 1 && has("pause") === 0 && on("interlude"), String(has("réglage ignoré")));
+  await wait(500);
+  video.duration = 200; tvStarts(); video.currentTime = 30;
+  await wait(200);
+  var lectures = has("lecture");
+  ctl("pause", 0, 6, "Léa");
+  check("réglage pour une autre chanson : sans effet", video.paused === false && has("pause") === 0);
+  ctl("pause", 0, 7, "Léa");
+  check("pause depuis un téléphone : vidéo arrêtée, bandeau avec le prénom", video.paused === true && toastText() === "Pause (Léa)" && toastOn() && has("pause") === 1, toastText());
+  lastWs.onmessage({ data: JSON.stringify({ t: "toast", text: "Tom a ajouté une chanson" }) });
+  check("en pause : un autre bandeau passe devant", toastText() === "Tom a ajouté une chanson" && toastOn(), toastText());
+  await wait(5200);
+  check("en pause : le bandeau « Pause » revient et reste", toastText() === "Pause (Léa)" && toastOn() && video.paused === true, toastText() + " / " + byId.toast.className);
+  ctl("pause", 0, 7, "Tom");
+  video.fire("playing");
+  check("reprise depuis un autre téléphone : lecture, bandeau, pas de 2e « lecture » au journal", video.paused === false && toastText() === "Reprise (Tom)" && has("reprise") === 1 && has("lecture") === lectures, toastText() + " " + has("lecture"));
+  key("ENTER");
+  check("pause à la télécommande : bandeau « Pause » sans prénom", video.paused === true && toastText() === "Pause" && toastOn(), toastText());
+  key("ENTER");
+  check("reprise à la télécommande : le bandeau s'efface", video.paused === false && !toastOn() && has("pause") === 2 && has("reprise") === 2, byId.toast.className);
+
+  ctl("lyrics", 1, 7, "Léa");
+  check("paroles plus tard depuis un téléphone : un cran de 0,25 s, prénom au bandeau", toastText() === "Paroles : calage d'origine (Léa)" && store[ADJ] === "0", toastText() + " " + store[ADJ]);
+  ctl("lyrics", 1, 7, "Léa");
+  check("encore un cran : paroles retardées de 0,25 s", toastText() === "Paroles retardées de 0,25 s (Léa)" && store[ADJ] === "0.25", toastText() + " " + store[ADJ]);
+  ctl("lyrics", -1, 7, "Tom");
+  check("paroles plus tôt : retour au calage d'origine", toastText() === "Paroles : calage d'origine (Tom)" && store[ADJ] === "0", toastText() + " " + store[ADJ]);
+
+  var v12 = voix(12), v35 = voix(35), v100 = voix(100), nVoix;
+  ctl("voice", 1, 7, "Léa");
+  check("voix + depuis un téléphone : niveau annoncé tout de suite, fichier pas encore changé", toastText() === "Voix : voix d'origine (Léa)" && video.src === SRC + ".v35.mp4", toastText() + " " + video.src);
+  await wait(950);
+  check("0,8 s sans autre appui : le fichier d'origine est chargé", video.src === SRC + ".mp4" && toastText() === "Voix : voix d'origine… (Léa)" && voix(100) === v100 + 1, toastText() + " " + video.src);
+  await wait(300); tvStarts();
+  await wait(1200);
+  nVoix = has("voix");
+  ctl("voice", 1, 7, "Léa");
+  await wait(950);
+  check("déjà au niveau le plus haut : bandeau du niveau, aucun changement", toastText() === "Voix : voix d'origine (Léa)" && has("voix") === nVoix && video.src === SRC + ".mp4", toastText() + " " + has("voix"));
+  ctl("voice", -1, 7, "Tom");
+  ctl("voice", -1, 7, "Tom");
+  check("deux appuis rapprochés : le niveau visé est deux crans plus bas", toastText() === "Voix : sans voix (Tom)" && video.src === SRC + ".mp4", toastText());
+  await wait(950);
+  check("deux appuis rapprochés : un seul changement de fichier, sans passer par le niveau moyen", video.src === SRC + ".kara.mp4" && voix(35) === v35 && voix(12) === v12 + 1, video.src + " " + voix(35) + " " + voix(12));
+  ctl("voice", 1, 7, "Léa");
+  await wait(950);
+  check("appui pendant un changement de fichier : il attend la fin du changement en cours", video.src === SRC + ".kara.mp4" && voix(35) === v35, video.src);
+  tvStarts();
+  await wait(1900);
+  check("le changement en cours fini, l'appui en attente s'applique", video.src === SRC + ".v35.mp4" && voix(35) === v35 + 1 && has("voix changée", function (r) { return r.niveau === 12; }) >= 1, video.src + " " + voix(35));
+  await wait(300); tvStarts();
+  await wait(1200);
+
+  ctl("pause", 0, 7, "Léa");
+  check("pause avant un changement de chanson", video.paused === true && toastText() === "Pause (Léa)" && toastOn(), toastText());
+  lastWs.onmessage({ data: JSON.stringify(stateWith(song(8, false))) });
+  check("chanson suivante : le bandeau « Pause » de la précédente s'efface", !toastOn() && on("interlude"), byId.toast.className);
+  await wait(600);
+  ctl("voice", 1, 8, "Léa");
+  check("chanson sans niveaux : le réglage de la voix le dit", toastText() === "Pas de réglage de la voix pour cette chanson", toastText());
+  ctl("pause", 0, 8, "Léa");
+  await wait(12300);
+  check("pause dès le début : le chien de garde ne prend pas la pause pour une vidéo illisible", has("lecture impossible") === 0 && lastWs.sent.filter(function (m) { return m.t === "error"; }).length === 0 && toastText() === "Pause (Léa)", JSON.stringify(lastWs.sent));
+  ctl("pause", 0, 8, "Léa");
+  check("reprise après la pause du début", video.paused === false && toastText() === "Reprise (Léa)", toastText());
+
+  // ---------- paroles transcrites à l'oreille ----------
+  // Depuis le 2026-12-22, une chanson peut démarrer sans paroles et les recevoir en cours de route (message
+  // « lyrics », champs heard / partial) : la feuille doit se monter en pleine chanson.
+  var n9 = song(9, false);
+  n9.lyrics = { found: false, lines: [], offset: 0 };
+  lastWs.onmessage({ data: JSON.stringify(stateWith(n9)) });
+  check("chanson sans paroles : annoncée telle quelle sur l'écran « C'est au tour de »", byId.ilTag.textContent === "Voix retirée · paroles introuvables", byId.ilTag.textContent);
+  await wait(600);
+  video.duration = 200; tvStarts();
+  await at(7.5);
+  check("chanson sans paroles : ni feuille ni lignes", !on("sheet") && !on("lyrics"), byId.sheet.className + " / " + byId.lyrics.className);
+  var oreille = has("paroles recalées");
+  lastWs.onmessage({ data: JSON.stringify({ t: "lyrics", qid: 9, lyrics: { found: true, heard: true, partial: true, rev: "0e11", heard_w: [[10, 11]], lines: refined.lines } }) });
+  await wait(200);
+  check("paroles arrivées en cours de chanson : la feuille se monte, balayée", on("sheet") && /sweep/.test(byId.sheet.className) && !on("lyrics") && rowEls("sheetIn").length === 3 && has("paroles recalées") === oreille + 1 && has("paroles recalées", function (r) { return r.rev === "0e11" && r.motAMot === 2; }) === 1, byId.sheet.className + " " + rowEls("sheetIn").length);
+  check("arrivées pendant l'intro : le décompte de la première ligne est là", dotsShown() === "block:3" && rowsOf("sheetIn") === "f1 f2 f3", dotsShown() + " " + rowsOf("sheetIn"));
+  await at(15.2);
+  check("la feuille suit la chanson : ligne du moment, mot à mot (95,6 %)", rowsOf("sheetIn") === "cur f1 f2" && segStyles() === "95.6|0.0", rowsOf("sheetIn") + " " + segStyles());
+  lastWs.onmessage({ data: JSON.stringify({ t: "toast", text: "Paroles transcrites à l'oreille : il en manque, et elles peuvent se tromper" }) });
+  check("avertissement de l'appli affiché tel quel", toastText() === "Paroles transcrites à l'oreille : il en manque, et elles peuvent se tromper", toastText());
+  sim.playing = true;
+  var n10 = song(10, false);
+  n10.lyrics = { found: false, heard: false, lines: [], offset: 0 };
+  lastWs.onmessage({ data: JSON.stringify(stateWith(n10)) });
+  check("écouté, rien à en tirer (heard faux) : comme une chanson sans paroles", byId.ilTag.textContent === "Voix retirée · paroles introuvables", byId.ilTag.textContent);
+  var n11 = song(11, false);
+  n11.lyrics = { found: true, heard: true, rev: "0e12", lines: refined.lines };
+  lastWs.onmessage({ data: JSON.stringify(stateWith(n11)) });
+  check("écran « C'est au tour de » : paroles transcrites à l'oreille annoncées", byId.ilTag.textContent === "Voix retirée · paroles transcrites à l'oreille", byId.ilTag.textContent);
+  n11 = song(12, false);
+  n11.lyrics = { found: true, heard: true, partial: true, rev: "0e13", lines: refined.lines };
+  lastWs.onmessage({ data: JSON.stringify(stateWith(n11)) });
+  check("écran « C'est au tour de » : … et dites incomplètes quand il en manque", byId.ilTag.textContent === "Voix retirée · paroles transcrites à l'oreille, incomplètes", byId.ilTag.textContent);
+
+  // ---------- fiche de paroles contrôlée à l'oreille : le nombre de lignes change en cours de chanson ----------
+  // Le message « lyrics » peut ajouter des lignes (h: 1, hw), en retirer, ou remplacer toute la fiche ; champ
+  // « ear » en plus. La feuille refaite doit être celle qu'on aurait eue avec ces paroles depuis le début.
+  function sheetNow() { return rowsOf("sheetIn") + " | " + byId.sheetIn.style.webkitTransform + " | " + segStyles(); }
+  var plus = { found: true, rev: "0e20", ear: { said: 1, added: 2 }, lines: [
+    { t: 10, end: 18, text: "un deux trois quatre cinq six sept huit", w: [10, 11, 12, 13, 14, 15, 16, 17] },
+    { t: 25, end: 29, text: "ajoutée à l'oreille", h: 1, hw: [25, 26, 27], w: [25, 26, 27] },
+    { t: 40, end: 44, text: "ligne du milieu" },
+    { t: 50, end: 54, text: "encore ajoutée", h: 1 },
+    { t: 60, end: 64, text: "sans temps de mots" }] };
+  var n13 = song(13, false), vu;
+  n13.lyrics = refined;
+  lastWs.onmessage({ data: JSON.stringify(stateWith(n13)) });
+  await wait(600);
+  video.duration = 200; tvStarts();
+  await at(41);
+  check("avant le contrôle : trois lignes, la 2e est celle du moment", rowsOf("sheetIn") === "p1 cur f1", rowsOf("sheetIn"));
+  lastWs.onmessage({ data: JSON.stringify({ t: "lyrics", qid: 13, lyrics: plus }) });
+  await wait(200);
+  vu = sheetNow();
+  check("lignes ajoutées en cours de chanson : cinq lignes, la 3e est celle du moment, balayée (25 %)", rowEls("sheetIn").length === 5 && rowsOf("sheetIn") === "p2 p1 cur f1 f2" && segStyles() === "25.0", vu);
+  await at(62);
+  check("plus loin : la 5e ligne est celle du moment", /cur$/.test(rowsOf("sheetIn")) && segStyles() === "50.0", sheetNow());
+  lastWs.onmessage({ data: JSON.stringify({ t: "lyrics", qid: 13, lyrics: { found: true, heard: true, rev: "0e21", ear: { said: 0, instead: 1 }, lines: [plus.lines[0], plus.lines[4]] } }) });
+  await wait(200);
+  check("fiche remplacée par moins de lignes que la place où l'on en était : deux lignes, la 2e au moment", rowEls("sheetIn").length === 2 && rowsOf("sheetIn") === "p1 cur" && segStyles() === "50.0", sheetNow());
+  sim.playing = true;
+  var n14 = song(14, false);
+  n14.lyrics = plus;
+  lastWs.onmessage({ data: JSON.stringify(stateWith(n14)) });
+  await wait(600);
+  video.duration = 200; tvStarts();
+  await at(41);
+  await wait(1500);  // une feuille déjà à l'écran glisse vers sa place ; une feuille refaite s'y pose d'emblée
+  check("la feuille refaite en cours de chanson est celle d'une chanson partie avec ces paroles", sheetNow() === vu, sheetNow() + "  //  " + vu);
+  sim.playing = true;
+  lastWs.onmessage({ data: JSON.stringify(stateWith(null)) });
+  await wait(100);
+
+  // ---------- graphisme de l'écran du PC, porté sur la TV le 2026-12-22 ----------
+  // Qui chante en haut à gauche pendant la chanson, la ligne d'état de l'appli dessous ; l'image du clip,
+  // floutée par le serveur du PC, derrière « C'est au tour de » ; les lignes trop longues repliées en parts égales.
+  function shown(id) { return /(^| )show( |$)/.test(byId[id].className); }
+  function send(s) { lastWs.onmessage({ data: JSON.stringify(s) }); }
+  var ilBg = byId.ilBg, s0 = stateWith(null), n15 = song(15, false), s15 = stateWith(n15), vieux, bal;
+  s0.line = "En préparation : Autre titre (Tom)";
+  send(s0);
+  check("accueil : la ligne d'état au bas de l'écran, le message d'état en haut à droite", on("line") && byId.lineText.textContent === s0.line && byId.status.style.top === "12px", byId.line.className + " " + byId.status.style.top);
+  n15.by = "Léa"; n15.title = "Titre de la chanson"; n15.poster = "/media/" + ID + ".jpg";
+  n15.lyrics = { found: true, rev: "9a01", lines: [
+    { t: 10, end: 18, text: "un deux trois quatre cinq six sept huit" }, { t: 20, end: 24, text: "courte" },
+    { t: 30, end: 34, text: "ligne", tr: "une traduction bien plus longue que la ligne" }, { t: 40, end: 44, text: "aaaa bbbb cccc dddd eeee ffff" }] };
+  s15.line = "Ensuite : Tom — Autre titre";
+  s15.queue = [{ qid: 16, by: "Tom", title: "Autre titre", status: "ready" }];
+  send(s15);
+  check("« C'est au tour de » : l'image floutée du clip est demandée au serveur du PC, cachée tant qu'elle n'est pas arrivée", ilBg.src === "http://pc/affiche/" + ID + ".jpg" && ilBg.style.display === "none", ilBg.src + " " + ilBg.style.display);
+  ilBg.onload();
+  check("image arrivée : affichée, une trace au journal", ilBg.style.display === "block" && has("affiche", function (r) { return r.ok === 1; }) === 1, ilBg.style.display);
+  check("la ligne d'état est au bas de l'écran « C'est au tour de », plus tout en bas de l'écran", byId.ilNext.textContent === s15.line && !on("line"), byId.ilNext.textContent + " / " + byId.line.className);
+  await wait(600);
+  video.duration = 200; tvStarts(); video.currentTime = 5; video.fire("timeupdate");
+  check("pendant la chanson : qui chante et le titre, en haut à gauche", byId.billWho.textContent === "Léa" && byId.billTitle.textContent === "Titre de la chanson", byId.billWho.textContent + " / " + byId.billTitle.textContent);
+  check("début de chanson : la ligne d'état est sous le nom, pas au bas de l'écran", byId.nextup.textContent === s15.line && shown("nextup") && !on("line"), byId.nextup.className);
+  check("message d'état : sous le QR code pendant la chanson", byId.status.style.top === "84px", byId.status.style.top);
+  bal = rowEls("sheetIn").map(function (r) { return r.children.map(function (c) { return c.style.width || "-"; }).join("/"); }).join(" ");
+  check("lignes trop longues : largeur réduite pour un repli en parts égales, comptée pour la taille de la ligne du moment ; lignes courtes intactes", bal === "8.24em - -/16.33em 6.16em", bal);
+  check("après la mesure, les lignes redeviennent des blocs qui se replient", rowEls("sheetIn").every(function (r) { return r.children.every(function (c) { return !c.style.whiteSpace && !c.style.display; }); }));
+  check("équilibrage tracé au journal", has("feuille : lignes équilibrées", function (r) { return r.n === 3 && r.sur === 5; }) === 1, JSON.stringify(reports.filter(function (r) { return r.ev === "feuille : lignes équilibrées"; }).slice(-2)));
+  video.currentTime = 60; video.fire("timeupdate");
+  check("milieu de chanson, ligne d'état reçue il y a moins de 8 s : encore visible", shown("nextup"), byId.nextup.className);
+  await wait(8300);
+  video.currentTime = 60; video.fire("timeupdate");
+  check("milieu de chanson, 8 s après : la ligne d'état s'efface", !shown("nextup"), byId.nextup.className);
+  video.currentTime = 180; video.fire("timeupdate");
+  check("25 dernières secondes : elle revient annoncer la suite", shown("nextup"), byId.nextup.className);
+  video.currentTime = 60; video.fire("timeupdate");
+  check("retour au milieu de la chanson : effacée", !shown("nextup"), byId.nextup.className);
+  s15.line = "En préparation : Autre titre (Tom), prête dans ~2 min";
+  send(s15);
+  check("la ligne d'état change en cours de chanson : elle se montre aussitôt", shown("nextup") && byId.nextup.textContent === s15.line, byId.nextup.textContent);
+  vieux = ilBg.onload;
+  var n16 = song(16, false), s16 = stateWith(n16);
+  delete s16.line;
+  s16.queue = [{ qid: 17, by: "Tom", title: "Autre titre", status: "ready" }];
+  send(s16);
+  check("chanson sans image : rien n'est demandé, le fond de couleur reste", !ilBg.src && ilBg.style.display === "none", ilBg.src + " " + ilBg.style.display);
+  vieux();
+  check("image de la chanson d'avant arrivée en retard : ignorée", ilBg.style.display === "none", ilBg.style.display);
+  check("appli sans ligne d'état : la tête de la file annonce la suite", byId.ilNext.textContent === "Ensuite : Tom — Autre titre", byId.ilNext.textContent);
+  var n17 = song(17, false);
+  n17.poster = "/media/" + ID + ".jpg";
+  send(stateWith(n17));
+  ilBg.onerror();
+  check("image introuvable (serveur du PC plus ancien) : le fond de couleur reste, une trace au journal", ilBg.style.display === "none" && has("affiche", function (r) { return r.ok === 0; }) === 1, ilBg.style.display);
+  send(stateWith(null));
+  await wait(100);
+
+  check("aucune erreur JS, aucune erreur de feuille ni d'écoute",has("erreur JS") + has("feuille : erreur") + has("écoute : erreur") + has("horloge figée") === 0, JSON.stringify(reports.filter(function (r) { return /erreur/.test(r.ev); })));
 
   console.log(fails ? fails + " ÉCHEC(S)" : "TOUT EST BON");
   process.exit(fails ? 1 : 0);

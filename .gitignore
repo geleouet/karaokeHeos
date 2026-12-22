@@ -21,3 +21,6 @@ sauvegardes/
 .venv/
 tv-orsay/sync.log
 tv-orsay/live/*.mp4
+# posés à la main pour un essai : la sonde du moment (copie d'un fichier de tv-orsay/sondes/) et l'état de démonstration
+tv-orsay/live/sonde.js
+tv-orsay/live/demo-state.json

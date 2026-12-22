@@ -9,7 +9,8 @@
 //
 // Protocole : reçoit {t:"state"}, {t:"toast"}, {t:"lyrics", qid, lyrics} (paroles affinées en cours de
 // chanson) et {t:"listen", id, pos, playing, duration} (mode écoute : où en est le morceau que l'ampli joue) ;
-// envoie {t:"ended"|"error"|"skip", qid}.
+// envoie {t:"ended"|"error"|"skip", qid}. La liaison s'ouvre sur /ws/tv?ctl=1 : l'écran sait appliquer les
+// réglages faits depuis les téléphones, {t:"ctl", do:"pause"|"voice"|"lyrics", dir, qid, by} (voir onCtl).
 // Télécommande : haut/bas = paroles plus tôt/plus tard, droite = chanson suivante, OK = pause,
 // touches de couleur = niveau de voix (rouge sans voix, vert voix moyenne, jaune voix d'origine), bleu =
 // affichage des paroles (feuille ou deux lignes).
@@ -17,6 +18,10 @@
 // mot à mot quand les temps existent ; sans balayage si lyrics.loose, temps à l'estime), ou sur deux lignes
 // (l'affichage d'origine, gardé comme repli, touche bleue). Mode écoute (state.listen, quand le karaoké se
 // tait) : la même feuille pour le morceau que l'ampli joue.
+// Graphisme : celui de l'écran du PC (tv.html, « qui chante affiché en haut, paroles plus lisibles, tour annoncé
+// sur l'image du clip »), porté le 2026-12-22 avec ce que ce moteur sait faire. Ce qui diffère : la police reste
+// celle de la TV ; l'image du clip est floutée par le PC (sync_server.py, /affiche/) et non par un filtre ; les
+// lettres de la feuille ont une ombre nette au lieu d'une ombre douce, et le voile sous elles reste plus sombre.
 (function () {
   var D = document;
   var INTERLUDE_SEC = 6;
@@ -45,9 +50,16 @@
   }
 
   // ---------- journal côté PC et rechargement à chaud ----------
+  // Compte rendu au PC : une image dont l'adresse porte le message. Les seize dernières restent référencées :
+  // sans cela, rien ne retient l'image tant que sa requête n'est pas partie. Le 2026-12-21, un « ws ouvert »
+  // n'est jamais arrivé au journal alors que la liaison marchait (cause non établie ; ceci écarte la plus simple).
+  var reportImgs = [], reportN = 0;
   function report(o) {
+    var img;
     try {
-      new Image().src = SERVER + "/report?d=" + encodeURIComponent(JSON.stringify(o)) + "&t=" + new Date().getTime();
+      img = new Image();
+      reportImgs[reportN++ % 16] = img;
+      img.src = SERVER + "/report?d=" + encodeURIComponent(JSON.stringify(o)) + "&t=" + new Date().getTime();
     } catch (e) {}
   }
   window.onerror = function (msg, url, line) { report({ ev: "erreur JS", msg: String(msg), line: line }); };
@@ -74,68 +86,99 @@
   }, 2000);
 
   // ---------- page ----------
+  // Couleurs de l'écran du PC : le rose (#ff4f8b) pour les personnes (qui chante, qui a ajouté), l'ambre (AMBER)
+  // pour ce qui se chante à l'instant et pour le code de la salle ; texte #fbf7ff, texte discret #b9aed4.
+  // Les fonds en lueurs sont écrits deux fois, d'abord sous la forme que ce moteur affiche depuis le début, puis
+  // sous la forme fidèle à l'écran du PC (plusieurs lueurs, tailles en pixels) : il garde la dernière qu'il comprend.
+  var AMBER = "#ffbe55";
+  // Ombre douce des textes qui ne bougent pas (qui chante, écran « C'est au tour de ») : dessinée une seule fois.
+  var SHADOW = "0 1px 4px rgba(0,0,0,.93),0 0 1px #000";
   var CSS = [
-    "#app{position:absolute;left:0;top:0;width:960px;height:540px;overflow:hidden;color:#f3eefc;font-family:sans-serif}",
+    "#app{position:absolute;left:0;top:0;width:960px;height:540px;overflow:hidden;color:#fbf7ff;font-family:sans-serif}",
     ".screen{position:absolute;left:0;top:0;width:960px;height:540px;display:none;overflow:hidden}",
     ".screen.on{display:block}",
 
-    "#idle{background:#14101f;background:-webkit-radial-gradient(30% 20%, ellipse farthest-corner, #3b1d4f 0%, #14101f 60%)}",
+    "#idle{background:#100c1a;background:-webkit-radial-gradient(30% 20%, ellipse farthest-corner, #3b1d4f 0%, #100c1a 60%);" +
+      "background:-webkit-radial-gradient(24% 16%, 378px 324px, #45215c 0%, rgba(69,33,92,0) 72%), -webkit-radial-gradient(88% 96%, 432px 297px, #4a1736 0%, rgba(74,23,54,0) 70%), #100c1a}",
     "#idle .left{position:absolute;left:56px;top:30px;width:480px}",
     "#idle h1{font-size:64px;line-height:70px;margin:0 0 6px}",
-    "#idle h1 span{color:#ff4f8b}",
-    "#idle .how{font-size:21px;line-height:28px;color:#a99fc2;margin:0 0 14px}",
-    "#idle .qr{background:#fff;padding:12px;border-radius:18px;width:236px;height:236px}",
+    "#idle .how{font-size:21px;line-height:28px;color:#b9aed4;margin:0 0 14px}",
+    "#idle .qr{background:#fff;padding:12px;border-radius:14px;width:236px;height:236px}",
     "#idle .qr img{display:block;width:236px;height:236px}",
-    "#idle .url{font-size:28px;line-height:36px;font-weight:bold;margin:14px 0 0}",
-    "#idle .url b{color:#ffb347;letter-spacing:2px}",
+    "#idle .url{font-size:22px;line-height:40px;font-weight:bold;color:#b9aed4;margin:10px 0 0}",
+    "#idle .url b{color:" + AMBER + ";font-size:33px;letter-spacing:3px}",
     "#idle .right{position:absolute;left:570px;top:70px;width:340px}",
-    "h2{font-size:16px;line-height:22px;text-transform:uppercase;letter-spacing:3px;color:#a99fc2;margin:0 0 10px;font-weight:bold}",
+    "h2{font-size:18px;line-height:24px;color:#b9aed4;margin:0 0 10px;font-weight:bold}",
     "ol.queue{list-style:none;margin:0;padding:0}",
-    "ol.queue li{display:-webkit-flex;-webkit-align-items:baseline;font-size:22px;line-height:30px;padding:7px 0;border-bottom:1px solid rgba(255,255,255,.08)}",
-    "ol.queue .n{color:#ffb347;font-weight:bold;width:28px;-webkit-flex:none}",
+    "ol.queue li{display:-webkit-flex;-webkit-align-items:baseline;font-size:22px;line-height:30px;padding:7px 0;border-bottom:1px solid rgba(255,255,255,.11)}",
+    "ol.queue .n{color:" + AMBER + ";font-weight:bold;width:28px;-webkit-flex:none}",
     "ol.queue .who{color:#ff4f8b;font-weight:bold;-webkit-flex:none;margin-right:10px}",
-    "ol.queue .title{-webkit-flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e5dcf7}",
-    "ol.queue .st{font-size:15px;color:#a99fc2;-webkit-flex:none;margin-left:10px}",
-    ".empty{font-size:22px;line-height:30px;color:#a99fc2}",
+    "ol.queue .title{-webkit-flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+    "ol.queue .st{font-size:15px;color:#b9aed4;-webkit-flex:none;margin-left:10px}",
+    ".empty{font-size:22px;line-height:30px;color:#b9aed4}",
 
-    "#interlude{background:#14101f;background:-webkit-radial-gradient(50% 50%, ellipse farthest-corner, #5a1f3f 0%, #14101f 70%);text-align:center}",
-    "#interlude .lead{font-size:24px;line-height:32px;color:#a99fc2;margin-top:110px;text-transform:uppercase;letter-spacing:4px}",
-    "#interlude .who{font-size:84px;line-height:96px;font-weight:bold;color:#ff4f8b;margin-top:6px;padding:0 60px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
-    "#interlude .title{font-size:30px;line-height:38px;margin-top:14px;color:#f5c6dc;padding:0 80px}",
-    "#interlude .tag{display:inline-block;margin-top:18px;font-size:17px;line-height:24px;padding:4px 14px;border-radius:99px;background:rgba(255,255,255,.1);color:#f5c6dc}",
-    "#interlude .count{font-size:26px;line-height:34px;margin-top:26px;color:#a99fc2}",
+    // « C'est au tour de » : en fond, l'image du clip qui arrive (ilBg, voir setPoster) ; sans elle, une lueur.
+    // Le texte est centré dans la hauteur par une cellule de tableau, la suite de la file est au bas de l'écran.
+    "#interlude{text-align:center;background:#100c1a;background:-webkit-radial-gradient(50% 50%, ellipse farthest-corner, #5a1f3f 0%, #100c1a 70%);" +
+      "background:-webkit-radial-gradient(50% 42%, 486px 378px, #5a1f3f 0%, rgba(90,31,63,0) 72%), #100c1a}",
+    "#ilBg{position:absolute;left:0;top:0;width:960px;height:540px;display:none}",
+    ".il-box{position:absolute;left:0;top:0;width:960px;height:540px}",
+    ".il-in{display:table-cell;vertical-align:middle;width:960px;height:540px}",
+    "#interlude .lead{font-size:24px;line-height:32px;color:#b9aed4;text-shadow:" + SHADOW + "}",
+    // la marge intérieure laisse à l'ombre du prénom la place de s'étaler sans être coupée par le cadre
+    "#interlude .who{font-size:92px;line-height:102px;font-weight:bold;color:#ff4f8b;padding:8px 60px 16px;margin:-8px 0 -16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 3px 16px rgba(0,0,0,.67)}",
+    "#interlude .title{font-size:28px;line-height:36px;margin-top:6px;padding:0 80px;text-shadow:" + SHADOW + "}",
+    "#interlude .tag{display:inline-block;margin-top:16px;font-size:15px;line-height:22px;padding:3px 14px;border-radius:99px;background:rgba(255,255,255,.12);color:#ffd3e3}",
+    "#interlude .count{font-size:22px;line-height:30px;margin-top:24px;color:" + AMBER + ";text-shadow:" + SHADOW + "}",
     // rappel des touches de couleur (niveaux de voix), seulement quand la chanson les propose
-    "#interlude .keys{font-size:17px;line-height:26px;margin-top:22px;color:#c9c2d8;display:none}",
+    "#interlude .keys{font-size:15px;line-height:24px;margin-top:18px;color:#b9aed4;display:none;text-shadow:" + SHADOW + "}",
     "#interlude .keys.on{display:block}",
     ".kb{display:inline-block;width:22px;height:14px;border-radius:4px;margin:0 6px 0 16px;vertical-align:middle}",
     ".kb.k0{background:#e0362c}", ".kb.k1{background:#2fae4e}", ".kb.k2{background:#f0c419}", ".kb.k3{background:#2f6fe0}",
+    ".il-next{position:absolute;left:58px;bottom:26px;width:844px;font-size:16px;line-height:22px;color:#b9aed4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:" + SHADOW + "}",
 
     "#play{background:#000}",
     "#video{position:absolute;left:0;top:0;width:960px;height:540px;background:#000}",
     ".corner{position:absolute;right:12px;top:12px;padding:6px 10px 6px 6px;background:rgba(0,0,0,.6);border-radius:10px;font-size:14px;line-height:18px;color:#fff}",
     ".corner img{float:left;width:52px;height:52px;background:#fff;border-radius:5px;padding:2px;margin-right:8px}",
     ".corner .txt{float:left;padding-top:8px}",
-    ".corner b{color:#ffb347;letter-spacing:1px}",
-    ".nextup{position:absolute;left:12px;top:12px;max-width:560px;padding:6px 12px;background:rgba(0,0,0,.6);border-radius:10px;font-size:17px;line-height:24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:0;-webkit-transition:opacity .6s}",
-    ".nextup.show{opacity:.9}",
-    ".nextup .who{color:#ff4f8b;font-weight:bold}",
+    ".corner b{color:" + AMBER + ";font-size:17px;letter-spacing:1px}",
+    // Qui chante, et quoi : en haut à gauche pendant toute la chanson, pour qui entre dans la pièce. Dessous, la
+    // ligne d'état de l'appli (« Ensuite : … », voir updateNextUp) : au bas de l'écran, elle passait sur les paroles.
+    ".bill{position:absolute;left:0;top:0;width:928px;height:106px;padding:12px 16px;background:-webkit-linear-gradient(top, rgba(0,0,0,.73) 0%, rgba(0,0,0,.4) 45%, rgba(0,0,0,0) 100%)}",
+    ".bill div{max-width:660px;padding:0 6px;margin-left:-6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:" + SHADOW + "}",
+    ".bill-who{font-size:26px;line-height:32px;font-weight:bold;color:#ff4f8b}",
+    ".bill-title{font-size:17px;line-height:23px;margin-top:1px}",
+    ".nextup{font-size:14px;line-height:20px;margin-top:5px;color:#b9aed4;opacity:0;-webkit-transition:opacity .6s}",
+    ".nextup.show{opacity:1}",
 
     "#lyrics{position:absolute;left:0;bottom:0;width:880px;padding:56px 40px 38px;text-align:center;display:none;background:-webkit-linear-gradient(bottom, rgba(0,0,0,.9) 0%, rgba(0,0,0,.7) 55%, rgba(0,0,0,0) 100%)}",
     "#lyrics.on{display:block}",
     ".l-dots{height:14px;margin-bottom:4px}",
-    ".l-dots span{display:inline-block;width:12px;height:12px;border-radius:6px;background:#ffb347;margin:0 5px;visibility:hidden}",
+    ".l-dots span{display:inline-block;width:12px;height:12px;border-radius:6px;background:" + AMBER + ";margin:0 5px;visibility:hidden}",
     ".l-cur{font-size:36px;line-height:42px;font-weight:bold;min-height:42px;color:#fff}",
     // une boîte par ligne affichée (voir layoutLine) : elle épouse son texte et porte son propre dégradé
-    ".l-seg{display:inline-block;-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-image:-webkit-linear-gradient(left, #ffb347 0%, #ffffff 0%)}",
-    ".l-cur-tr{font-size:20px;line-height:26px;min-height:26px;color:#f5c6dc;font-style:italic;margin-top:2px}",
+    ".l-seg{display:inline-block;-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-image:-webkit-linear-gradient(left, " + AMBER + " 0%, #ffffff 0%)}",
+    ".l-cur-tr{font-size:20px;line-height:26px;min-height:26px;color:#ffd3e3;font-style:italic;margin-top:2px}",
     ".l-next{font-size:22px;line-height:28px;min-height:28px;font-weight:bold;color:rgba(255,255,255,.55);margin-top:12px}",
     ".l-next-tr{font-size:15px;line-height:20px;min-height:20px;color:rgba(255,255,255,.36);font-style:italic}",
 
     // Feuille de paroles (voir fillSheet). Seules les lignes proches de celle du moment sont peintes, et la
     // couleur porte la transparence : sur ce moteur, opacity coûterait un calque par ligne à chaque image.
-    ".sheet{position:absolute;left:0;bottom:0;width:960px;height:302px;display:none;overflow:hidden;text-align:center;background:-webkit-linear-gradient(bottom, rgba(0,0,0,.93) 0%, rgba(0,0,0,.8) 60%, rgba(0,0,0,0) 100%)}",
+    // Le voile noir sous les paroles est le fond de la feuille elle-même (pas de masque ici, donc pas besoin
+    // d'un élément à part comme sur l'écran du PC). Il est plus léger qu'avant, le clip se voit mieux, mais
+    // reste plus sombre que sur le PC : les lettres n'ont ici qu'une ombre nette pour se détacher.
+    ".sheet{position:absolute;left:0;bottom:0;width:960px;height:313px;display:none;overflow:hidden;text-align:center;background:-webkit-linear-gradient(bottom, rgba(0,0,0,.9) 0%, rgba(0,0,0,.72) 50%, rgba(0,0,0,0) 100%)}",
     ".sheet.on{display:block}",
-    ".sheet-in{position:absolute;left:86px;top:0;width:788px}",
+    ".sheet-in{position:absolute;left:77px;top:0;width:806px}",
+    // Ombre des lettres : nette (sans flou), ce qui revient à écrire le texte deux fois. L'ombre douce de l'écran
+    // du PC serait recalculée à chaque pas du balayage. Seulement par-dessus le clip : la feuille du mode écoute
+    // est sur un fond uni, et son balayage (dégradé découpé par le texte) laisserait voir l'ombre dans les lettres.
+    // L'ombre s'estompe avec sa ligne : sous une ligne presque effacée, une ombre pleine s'y lirait en noir.
+    "#sheet .s-line.cur{text-shadow:0 1px 0 rgba(0,0,0,.9)}",
+    "#sheet .s-line.n1{text-shadow:0 1px 0 rgba(0,0,0,.7)}",
+    "#sheet .s-line.f1{text-shadow:0 1px 0 rgba(0,0,0,.5)}",
+    "#sheet .s-line.f2,#sheet .s-line.p1{text-shadow:0 1px 0 rgba(0,0,0,.3)}",
     ".s-line{padding:6px 0;visibility:hidden;color:rgba(255,255,255,.5)}",
     ".s-line.p2{visibility:visible;color:rgba(255,255,255,.14)}",
     ".s-line.p1{visibility:visible;color:rgba(255,255,255,.3)}",
@@ -148,68 +191,78 @@
     // mise en page, pour que son calque reste petit quelle que soit la longueur de la chanson (voir tickSheet)
     ".sheet.win .s-line{display:none}",
     ".sheet.win .s-line.p2,.sheet.win .s-line.p1,.sheet.win .s-line.n1,.sheet.win .s-line.cur,.sheet.win .s-line.f1,.sheet.win .s-line.f2,.sheet.win .s-line.f3{display:block}",
-    ".s-text{font-size:24px;line-height:29px;font-weight:bold}",
-    ".s-tr{font-size:14px;line-height:18px;font-style:italic;margin-top:1px}",
-    ".s-line.cur .s-tr{color:#f5c6dc}",
+    // Tailles de l'écran du PC, en hauteur : 5 % de l'écran, 5,6 % pour une feuille balayée, et la ligne du
+    // moment encore 14 % plus grande (CUR_GROW). Les marges automatiques centrent un bloc rétréci par balance().
+    ".s-text{font-size:27px;line-height:32px;font-weight:bold;margin:0 auto}",
+    ".s-tr{font-size:16px;line-height:20px;margin:1px auto 0}",
+    ".s-line.cur .s-tr{color:#ffd3e3}",
 
     // Mode écoute : le morceau que l'ampli joue, quand le karaoké se tait
-    "#listen{background:#14101f;background:-webkit-radial-gradient(30% 20%, ellipse farthest-corner, #3b1d4f 0%, #14101f 60%)}",
+    "#listen{background:#100c1a;background:-webkit-radial-gradient(30% 20%, ellipse farthest-corner, #3b1d4f 0%, #100c1a 60%);" +
+      "background:-webkit-radial-gradient(24% 16%, 378px 324px, #45215c 0%, rgba(69,33,92,0) 72%), #100c1a}",
     ".lz-head{position:absolute;left:38px;top:22px;width:700px;height:86px}",
     ".lz-head img{position:absolute;left:0;top:0;width:86px;height:86px;border-radius:9px;background:rgba(255,255,255,.08)}",
     ".lz-txt{position:absolute;left:104px;top:2px;width:596px}",
     ".lz-head.nocover img{display:none}",
     ".lz-head.nocover .lz-txt{left:0;width:700px}",
-    ".lz-tag{font-size:12px;line-height:16px;color:#a99fc2;text-transform:uppercase;letter-spacing:2px}",
-    ".lz-title{font-size:29px;line-height:34px;font-weight:bold;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
-    ".lz-artist{font-size:18px;line-height:24px;color:#f5c6dc;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+    ".lz-tag{font-size:14px;line-height:18px;color:#b9aed4}",
+    ".lz-title{font-size:29px;line-height:34px;font-weight:bold;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+    ".lz-artist{font-size:18px;line-height:24px;color:#ffd3e3;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
     "#lzSheet{top:130px;bottom:auto;height:376px;background:none}",
     // feuille balayée (mode écoute, et chansons du karaoké) : texte plus grand, ligne du moment agrandie par la
     // taille du texte et non par une transformation, qui la rendrait floue
-    "#lzSheet .s-text,.sheet.sweep .s-text{font-size:27px;line-height:33px}",
-    "#lzSheet .s-tr,.sheet.sweep .s-tr{font-size:16px;line-height:20px}",
-    "#lzSheet.sweep .s-line.cur .s-text,.sheet.sweep .s-line.cur .s-text{font-size:30px;line-height:36px}",
+    "#lzSheet .s-text,.sheet.sweep .s-text{font-size:30px;line-height:36px}",
+    "#lzSheet .s-tr,.sheet.sweep .s-tr{font-size:18px;line-height:22px}",
+    "#lzSheet.sweep .s-line.cur .s-text,.sheet.sweep .s-line.cur .s-text{font-size:34px;line-height:40px}",
     // Balayage dans une feuille confiée au processeur graphique : le texte en blanc et, par-dessus, le même
     // texte en orange, découvert de gauche à droite (s-fill, largeur en %). Si cela s'affichait mal, la ligne
     // resterait lisible en blanc ; avec le dégradé découpé par le texte (l-seg), elle disparaîtrait.
     ".s-seg{display:inline-block;position:relative;white-space:nowrap}",
-    ".s-fill{position:absolute;left:0;top:0;width:0;height:100%;overflow:hidden;white-space:nowrap;text-align:left;color:#ffb347}",
+    ".s-fill{position:absolute;left:0;top:0;width:0;height:100%;overflow:hidden;white-space:nowrap;text-align:left;color:" + AMBER + "}",
     // décompte de l'intro, en tête de feuille
-    ".s-dots{height:27px}",
-    ".s-dots span{display:inline-block;width:12px;height:12px;border-radius:6px;background:#ffb347;margin:6px 5px 0;visibility:hidden}",
-    "#lzNone{position:absolute;left:0;top:292px;width:960px;text-align:center;font-size:18px;line-height:24px;color:#a99fc2}",
+    ".s-dots{height:30px}",
+    ".s-dots span{display:inline-block;width:12px;height:12px;border-radius:6px;background:" + AMBER + ";margin:8px 5px 0;visibility:hidden}",
+    "#lzNone{position:absolute;left:0;top:292px;width:960px;text-align:center;font-size:18px;line-height:24px;color:#b9aed4}",
 
     // Barre d'avancement de ce qui joue, tout en bas
     "#prog{position:absolute;left:0;bottom:0;width:960px;height:4px;background:rgba(255,255,255,.14);display:none}",
     "#prog.on{display:block}",
-    "#progIn{width:0;height:4px;background:#ffb347}",
+    "#progIn{width:0;height:4px;background:" + AMBER + "}",
 
-    "#waiting{position:absolute;left:0;bottom:28px;width:960px;text-align:center;font-size:18px;line-height:24px;color:#ffb347;display:none}",
+    "#waiting{position:absolute;left:0;bottom:28px;width:960px;text-align:center;font-size:18px;line-height:24px;color:" + AMBER + ";display:none}",
     "#waiting.on{display:block}",
+    // ligne d'état de l'appli quand rien ne se chante (accueil, mode écoute) ; pendant une chanson elle est sous
+    // le nom de qui chante, et au bas de l'écran « C'est au tour de » (voir onState et updateNextUp)
     "#line{position:absolute;left:40px;bottom:8px;width:880px;text-align:center;display:none}",
     "#line.on{display:block}",
-    "#line span{display:inline-block;max-width:850px;padding:2px 14px;border-radius:99px;background:rgba(0,0,0,.55);font-size:15px;line-height:22px;color:#d8cfee;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+    "#line span{display:inline-block;max-width:850px;padding:2px 14px;border-radius:99px;background:rgba(0,0,0,.55);font-size:16px;line-height:22px;color:" + AMBER + ";white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
     "#toast{position:absolute;left:180px;top:22px;width:600px;text-align:center;opacity:0;-webkit-transition:opacity .3s}",
     "#toast span{display:inline-block;background:rgba(0,0,0,.8);padding:8px 20px;border-radius:99px;font-size:18px;line-height:24px}",
     "#toast.show{opacity:1}",
-    "#status{position:absolute;left:12px;bottom:40px;font-size:14px;line-height:20px;padding:5px 10px;border-radius:6px;background:#4a1f2b;color:#ffd0d0;display:none}",
+    // Ce qui ne va pas (relais perdu…) : en haut à droite, sous le QR code quand l'écran en a un dans ce coin
+    // (voir show) ; le coin gauche est pris par qui chante.
+    "#status{position:absolute;right:12px;top:12px;max-width:384px;font-size:14px;line-height:20px;padding:5px 10px;border-radius:6px;background:rgba(74,31,43,.93);color:#ffd0d0;display:none}",
     "#status.on{display:block}"
   ].join("\n");
 
   var HTML =
     '<div class="screen on" id="idle">' +
-      '<div class="left"><h1>Karao<span>ké</span></h1>' +
+      '<div class="left"><h1>Karaoké</h1>' +
         '<p class="how">Scanne le QR code avec ton téléphone, cherche ta chanson et ajoute-la à la file.</p>' +
         '<div class="qr"><img id="qrBig" alt=""/></div>' +
         '<p class="url"><span id="host"></span>/<b id="codeBig"></b></p></div>' +
       '<div class="right"><h2>File d\'attente</h2><ol class="queue" id="idleQueue"></ol>' +
         '<div class="empty" id="idleEmpty">Personne pour l\'instant. Lance-toi !</div></div>' +
     '</div>' +
-    '<div class="screen" id="interlude"><div class="lead">Au micro</div><div class="who" id="ilWho"></div>' +
-      '<div class="title" id="ilTitle"></div><div><span class="tag" id="ilTag"></span></div>' +
-      '<div class="count" id="ilCount"></div><div class="keys" id="ilKeys"></div></div>' +
+    '<div class="screen" id="interlude"><img id="ilBg" alt=""/>' +
+      '<div class="il-box"><div class="il-in"><div class="lead">C\'est au tour de</div><div class="who" id="ilWho"></div>' +
+        '<div class="title" id="ilTitle"></div><div><span class="tag" id="ilTag"></span></div>' +
+        '<div class="count" id="ilCount"></div><div class="keys" id="ilKeys"></div></div></div>' +
+      '<div class="il-next" id="ilNext"></div></div>' +
     '<div class="screen" id="play"><video id="video"></video>' +
+      '<div class="bill"><div class="bill-who" id="billWho"></div><div class="bill-title" id="billTitle"></div>' +
+        '<div class="nextup" id="nextup"></div></div>' +
       '<div class="corner"><img id="qrSmall" alt=""/><div class="txt">Rejoins<br/><b id="codeSmall"></b></div></div>' +
-      '<div class="nextup" id="nextup"></div>' +
       '<div id="lyrics"><div class="l-dots" id="lDots"><span></span><span></span><span></span><span></span></div>' +
         '<div class="l-cur" id="lCur"></div><div class="l-cur-tr" id="lCurTr"></div>' +
         '<div class="l-next" id="lNext"></div><div class="l-next-tr" id="lNextTr"></div></div>' +
@@ -253,14 +306,32 @@
   function show(id) {
     var ids = ["idle", "interlude", "play", "listen"], i;
     for (i = 0; i < ids.length; i++) { toggle($(ids[i]), "on", ids[i] === id); }
+    // le message d'état passe sous le QR code des écrans qui en ont un dans le coin (lecture, mode écoute)
+    $("status").style.top = id === "play" || id === "listen" ? "84px" : "12px";
   }
   var toastTimer = null;
+  var pauseNote = "";  // chanson mise en pause : ce bandeau reste à l'écran jusqu'à la reprise (voir togglePause)
+  function toastEnd() {
+    toastTimer = null;
+    if (pauseNote) { $("toastText").textContent = pauseNote; return; }  // un autre bandeau est passé : on le rend
+    toggle($("toast"), "show", false);
+  }
   function toast(t) {
     $("toastText").textContent = clean(t);
     toggle($("toast"), "show", true);
     clearTimeout(toastTimer);
     // 5 s : à distance de canapé, « Untel a ajouté … » doit rester lisible plus longtemps que sur un PC
-    toastTimer = setTimeout(function () { toggle($("toast"), "show", false); }, 5000);
+    toastTimer = setTimeout(toastEnd, 5000);
+  }
+  function setPauseNote(t) {
+    var had = !!pauseNote;
+    pauseNote = t ? clean(t) : "";
+    if (pauseNote) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+      $("toastText").textContent = pauseNote;
+      toggle($("toast"), "show", true);
+    } else if (had && !toastTimer) { toggle($("toast"), "show", false); }
   }
   function setStatus(t) {
     $("status").textContent = t;
@@ -273,7 +344,8 @@
   // ---------- liaison avec l'appli du PC ----------
   function connect() {
     var sock;
-    try { sock = new WebSocket(SERVER.replace(/^http/, "ws") + "/ws/tv"); }
+    // ctl=1 : cet écran sait appliquer les réglages des téléphones (un karaoke.py plus ancien ignore le paramètre)
+    try { sock = new WebSocket(SERVER.replace(/^http/, "ws") + "/ws/tv?ctl=1"); }
     catch (e) { setTimeout(connect, 5000); return; }
     ws = sock;
     sock.onopen = function () {
@@ -297,6 +369,7 @@
       else if (m.t === "toast") { toast(m.text); }
       else if (m.t === "lyrics") { newLyrics(m.qid, m.lyrics); }
       else if (m.t === "listen") { onListen(m); }
+      else if (m.t === "ctl") { onCtl(m); }
     };
     sock.onclose = function () {
       if (wsUp) { report({ ev: "ws fermé" }); }
@@ -409,6 +482,7 @@
     clearInterval(swTimer);
     sw = null;
     hasSrc = false;
+    setPauseNote("");
     try { video.pause(); } catch (e) {}
     video.removeAttribute("src");
     video.load();
@@ -433,15 +507,17 @@
       else if ($("status").textContent.indexOf("Relais") === 0) { setStatus(""); }
     }
 
-    // Ligne d'état en bas de l'écran, à l'accueil comme pendant la lecture. karaoke.py la rédige lui-même
-    // (« En préparation : … prête dans ~3 min », « Ensuite : … ») et la renvoie à chaque changement d'étape.
-    // Sans ce champ (ancien karaoke.py, démonstration), on garde l'attente et le bandeau « Ensuite » d'origine.
+    // Ligne d'état de l'appli. karaoke.py la rédige lui-même (« En préparation : … prête dans ~3 min »,
+    // « Ensuite : … ») et la renvoie à chaque changement d'étape. Au bas de l'écran quand rien ne se chante
+    // (accueil, mode écoute) ; pour une chanson, elle est au bas de l'écran « C'est au tour de » puis sous le
+    // nom de qui chante (updateNextUp) : au bas de l'écran, elle passerait sur les paroles.
+    // Sans ce champ (ancien karaoke.py, démonstration), on garde l'attente et le « Ensuite » tiré de la file.
     head = s.queue && s.queue[0];
     w = $("waiting");
     hasLine = typeof s.line === "string";
     if (hasLine) {
       $("lineText").textContent = clean(s.line);
-      toggle($("line"), "on", !!s.line);
+      toggle($("line"), "on", !!s.line && !(s.now && s.now.src));
       toggle(w, "on", false);
     } else {
       toggle($("line"), "on", false);
@@ -493,12 +569,18 @@
   function startInterlude(now) {
     var n = INTERLUDE_SEC, tag = "", found = !!(now.lyrics && now.lyrics.found);
     var loose = found && !!now.lyrics.loose;  // texte seul, que rien n'a pu poser sur la voix : il défile à l'estime
+    // heard : aucune fiche de paroles, karaoke.py les a transcrites depuis la voix (partial : il en manque).
+    // Elles peuvent aussi n'arriver qu'en cours de chanson, par un message « lyrics » (voir newLyrics).
+    var heard = found && !!now.lyrics.heard;
     show("interlude");
     $("ilWho").textContent = now.by || "";
     $("ilTitle").textContent = now.title || "";
+    setPoster(now);
     if (now.mode === "kara") {
       tag = !found ? "Voix retirée · paroles introuvables"
-        : loose ? "Voix retirée · paroles sans repères de temps" : "Voix retirée · paroles et phonétique à l'écran";
+        : loose ? "Voix retirée · paroles sans repères de temps"
+        : heard ? "Voix retirée · paroles transcrites à l'oreille" + (now.lyrics.partial ? ", incomplètes" : "")
+        : "Voix retirée · paroles et phonétique à l'écran";
     } else if (loose) {
       tag = "Voix d'origine · paroles sans repères de temps";
     }
@@ -512,6 +594,20 @@
       clearInterval(interludeTimer);
       play(now);
     }, 1000);
+  }
+
+  // Fond de l'écran « C'est au tour de » : l'image du clip qui arrive, floue et assombrie, pour que chaque
+  // chanson s'annonce avec ses propres couleurs. Ce moteur n'a pas de filtre de flou : c'est le serveur du PC
+  // (sync_server.py, /affiche/) qui prépare l'image, aux dimensions de l'écran, à partir de celle que karaoke.py
+  // tire du clip (now.poster). Elle n'apparaît qu'une fois chargée ; sans elle (chanson sans image, serveur du
+  // PC plus ancien), le fond en lueur reste. Une trace par chanson dans le journal : personne ne voit la TV du PC.
+  function setPoster(now) {
+    var img = $("ilBg"), m = /\/([A-Za-z0-9_-]{11})\.jpg$/.exec(String(now.poster || "")), qid = now.qid;
+    img.style.display = "none";
+    img.onload = function () { if (qid === currentQid) { img.style.display = "block"; report({ ev: "affiche", ok: 1 }); } };
+    img.onerror = function () { if (qid === currentQid) { report({ ev: "affiche", ok: 0 }); } };
+    img.removeAttribute("src");
+    if (m) { img.src = SERVER + "/affiche/" + m[1] + ".jpg"; }
   }
 
   function failed(qid, why) {
@@ -547,7 +643,7 @@
     if (p <= 15) { return "sans voix"; }
     return list.length === 3 ? "voix moyenne" : "voix à " + p + " %";
   }
-  // rappel sur l'écran « Au micro » : une pastille de la couleur de la touche devant chaque niveau
+  // rappel sur l'écran « C'est au tour de » : une pastille de la couleur de la touche devant chaque niveau
   // hasLyrics : la touche bleue change l'affichage des paroles (feuille ou deux lignes, voir toggleDisplay)
   function renderKeys(vv, hasLyrics) {
     var box = $("ilKeys"), i, kb;
@@ -568,14 +664,16 @@
       box.appendChild(D.createTextNode("affichage des paroles"));
     }
   }
-  function switchVoice(i, pos, fallback) {
+  // who : « (Prénom) » quand le geste vient d'un téléphone (voir onCtl), sinon rien
+  function switchVoice(i, pos, fallback, who) {
     clearTimeout(watchdog);
     // on reprend une seconde plus tôt : le chanteur retrouve la phrase en cours
     sw = { to: i, from: voiceIdx, pos: Math.max(0, pos - 1), at: new Date().getTime(), started: false, sought: 0, retry: false, fallback: fallback };
     voiceIdx = i;
     curSrc = voices[i].src;
     report({ ev: "voix", niveau: voices[i].pct, t: Math.round(pos), secours: fallback ? 1 : 0 });
-    toast(fallback ? "Niveau indisponible, retour à : " + voiceLabel(voices, i) : "Voix : " + voiceLabel(voices, i) + "…");
+    setPauseNote("");  // le nouveau fichier repart en lecture, même si la chanson était en pause
+    toast(fallback ? "Niveau indisponible, retour à : " + voiceLabel(voices, i) : "Voix : " + voiceLabel(voices, i) + "…" + (who || ""));
     video.src = SERVER + curSrc;
     video.load();
     video.play();
@@ -620,15 +718,73 @@
     }
     if (now - s.at > 12000) { swFail("pas de reprise en 12 s"); }
   }
-  function setVoice(i) {
+  function setVoice(i, who) {
     var pos;
     if (!hasSrc || sw) { return; }  // rien ne joue, ou un changement est déjà en cours
     if (!voices) { toast("Pas de réglage de la voix pour cette chanson"); return; }
     if (i >= voices.length) { return; }
-    if (i === voiceIdx) { toast("Voix : " + voiceLabel(voices, i)); return; }
+    if (i === voiceIdx) { toast("Voix : " + voiceLabel(voices, i) + (who || "")); return; }
     pos = video.currentTime || 0;
     if (video.duration && pos > video.duration - 10) { toast("Trop près de la fin pour changer la voix"); return; }
-    switchVoice(i, pos, false);
+    switchVoice(i, pos, false, who);
+  }
+
+  // Pause ou reprise, de la télécommande (who vide) ou d'un téléphone. Le bandeau « Pause » reste à l'écran
+  // tant que la chanson est arrêtée : sans lui, une image figée ne dit pas pourquoi.
+  function togglePause(who) {
+    if (!hasSrc || sw) { return; }
+    if (video.paused) {
+      quietUntil = new Date().getTime() + 3000;  // pas de 2e ligne « lecture » au redémarrage
+      video.play();
+      setPauseNote("");
+      report({ ev: "reprise", t: Math.round(video.currentTime || 0) });
+      if (who) { toast("Reprise" + who); }
+    } else {
+      video.pause();
+      report({ ev: "pause", t: Math.round(video.currentTime || 0) });
+      setPauseNote("Pause" + (who || ""));
+    }
+  }
+
+  // ---------- réglages depuis les téléphones ----------
+  // karaoke.py relaie à l'écran qui a la main, pendant une chanson, les gestes faits sur les téléphones :
+  // {t:"ctl", do:"pause"|"voice"|"lyrics", dir, qid, by}. Le bandeau dit qui a fait le geste.
+  // - pause : bascule pause / reprise ;
+  // - voice : dir 1 = niveau de voix au-dessus, -1 = au-dessous, parmi ceux de la chanson ;
+  // - lyrics : dir 1 = paroles plus tard, -1 = plus tôt, par crans de 0,25 s comme haut / bas.
+  // Ici, changer la voix change de fichier (4 à 5 s de coupure) : le niveau visé est annoncé tout de suite, mais
+  // le changement ne part qu'après 0,8 s sans autre appui, pour que deux appuis ne coûtent qu'une coupure.
+  var CTL_VOICE_MS = 800;
+  var ctlVoiceTimer = null, ctlVoiceTo = -1, ctlVoiceQid = null, ctlVoiceWho = "", ctlIgnored = null;
+  function ctlVoiceGo() {
+    ctlVoiceTimer = null;
+    if (ctlVoiceQid !== currentQid || !hasSrc || !voices) { return; }
+    if (sw) { ctlVoiceTimer = setTimeout(ctlVoiceGo, 500); return; }  // un changement est en cours : celui-ci suivra
+    if (ctlVoiceTo !== voiceIdx) { setVoice(ctlVoiceTo, ctlVoiceWho); }
+  }
+  function ctlVoice(dir, who) {
+    var pending = ctlVoiceTimer !== null && ctlVoiceQid === currentQid, to;
+    if (!voices) { toast("Pas de réglage de la voix pour cette chanson"); return; }
+    to = Math.max(0, Math.min(voices.length - 1, (pending ? ctlVoiceTo : voiceIdx) + dir));
+    clearTimeout(ctlVoiceTimer);
+    ctlVoiceTo = to;
+    ctlVoiceQid = currentQid;
+    ctlVoiceWho = who;
+    toast("Voix : " + voiceLabel(voices, to) + who);
+    ctlVoiceTimer = setTimeout(ctlVoiceGo, CTL_VOICE_MS);
+  }
+  function onCtl(m) {
+    var what = String(m["do"] || ""), dir = m.dir > 0 ? 1 : (m.dir < 0 ? -1 : 0);
+    var who = m.by ? " (" + String(m.by).substring(0, 24) + ")" : "";
+    // geste parti pour une autre chanson, ou alors que rien ne joue encore (écran « C'est au tour de ») : sans effet
+    if (currentQid === null || m.qid !== currentQid || !hasSrc) {
+      if (ctlIgnored !== m.qid) { ctlIgnored = m.qid; report({ ev: "réglage ignoré", quoi: what, qid: m.qid }); }
+      return;
+    }
+    report({ ev: "réglage", quoi: what, dir: dir });
+    if (what === "pause") { togglePause(who); }
+    else if (what === "voice" && dir) { ctlVoice(dir, who); }
+    else if (what === "lyrics" && dir) { shiftLyrics(0.25 * dir, who); }
   }
 
   function play(now) {
@@ -637,6 +793,8 @@
     voiceIdx = vv ? vv.start : -1;   // chaque chanson repart de son niveau de départ
     curSrc = now.src;
     show("play");
+    $("billWho").textContent = now.by || "";
+    $("billTitle").textContent = now.title || "";
     setupLyrics(now);
     hasSrc = true;
     video.src = SERVER + now.src;
@@ -646,7 +804,8 @@
     startTracking();
     clearTimeout(watchdog);
     watchdog = setTimeout(function () {
-      if (qid === currentQid && hasSrc && !(video.currentTime > 0.5)) { failed(qid, "aucune image en " + (WATCHDOG_MS / 1000) + " s"); }
+      // pauseNote : une pause demandée dans la première demi-seconde n'est pas une vidéo illisible
+      if (qid === currentQid && hasSrc && !pauseNote && !(video.currentTime > 0.5)) { failed(qid, "aucune image en " + (WATCHDOG_MS / 1000) + " s"); }
     }, WATCHDOG_MS);
   }
 
@@ -847,7 +1006,7 @@
       if (q !== list[i].last) {
         list[i].last = q;
         if (list[i].fill) { list[i].fill.style.width = q + "%"; }
-        else { list[i].el.style.backgroundImage = "-webkit-linear-gradient(left, #ffb347 " + q + "%, #ffffff " + q + "%)"; }
+        else { list[i].el.style.backgroundImage = "-webkit-linear-gradient(left, " + AMBER + " " + q + "%, #ffffff " + q + "%)"; }
       }
     }
   }
@@ -879,7 +1038,7 @@
   //   tant que la feuille en calque n'a pas été regardée avec un balayage.
   var FOCUS = 0.45;  // hauteur de la ligne du moment dans le cadre
   function makeSheet(box, inner, gpu) {
-    return { box: box, inner: inner, gpu: !!gpu, layer: false, rows: [], texts: [], mid: [], top: [], off: 0, lines: null,
+    return { box: box, inner: inner, gpu: !!gpu, layer: false, rows: [], texts: [], trs: [], mid: [], top: [], off: 0, lines: null,
              loose: false, idx: -2, y: null, lastY: null, measured: false, h: 0, segs: null, segTotal: 0, stops: null,
              cur: -1, dots: null, dotSpans: [], dotN: -2, geo: false };
   }
@@ -898,14 +1057,81 @@
         hCopie: Math.round(b.height), y: Math.round(a.top), lignes: sh.segs.length });
     } catch (e) {}
   }
+  // Une ligne trop longue pour la feuille se replie en parts à peu près égales, au lieu d'une ligne pleine
+  // suivie d'un mot seul (c'est le « text-wrap: balance » de l'écran du PC, que ce moteur n'a pas). On mesure
+  // la largeur du texte écrit sur une seule ligne, et on donne au bloc cette largeur divisée par le nombre de
+  // lignes qu'il lui faut, plus la place du mot le plus long : assez pour que rien ne déborde sur une ligne de
+  // plus. La largeur est en em, et comptée pour la taille de la ligne du moment (grow) : une ligne garde ainsi
+  // le même repli quand elle grossit, et les hauteurs mesurées une fois pour toutes (tickSheet) restent justes.
+  // Une ligne qui tient tout juste à sa taille ordinaire, mais plus à celle du moment, est donc repliée d'avance.
+  // Les écritures et les lectures sont groupées : le moteur ne refait la mise en page que deux à quatre fois,
+  // quelle que soit la longueur de la chanson. Si la mesure ne donne rien, les lignes se replient comme avant.
+  var CUR_GROW = 34 / 30;  // ligne du moment d'une feuille balayée : voir les tailles de .s-text dans le CSS
+  // largeur, en em, d'un bloc dont le texte doit tenir en n lignes sans jamais en demander une de plus
+  function balancedWidth(it, n) {
+    return (Math.min(it.c / it.grow, (it.w + (n - 1) * it.word) / n * 1.04 + 8) / it.fs).toFixed(2) + "em";
+  }
+  function balance(sh) {
+    var items = [], todo = [], again = [], grow = sh.loose ? 1 : CUR_GROW, i, k, it, e, w, c, words, longest;
+    if (!window.getComputedStyle) { return; }
+    for (i = 0; i < sh.lines.length; i++) {
+      items.push({ el: sh.texts[i], text: String(sh.lines[i].text || ""), grow: grow });
+      if (sh.trs[i]) { items.push({ el: sh.trs[i], text: String(sh.lines[i].tr || ""), grow: 1 }); }
+    }
+    // le temps de la mesure, chaque bloc épouse son texte écrit sur une seule ligne, quitte à dépasser de la feuille
+    for (i = 0; i < items.length; i++) { e = items[i].el; e.style.whiteSpace = "nowrap"; e.style.display = "inline-block"; }
+    c = sh.inner.clientWidth;
+    for (i = 0; i < items.length; i++) {
+      it = items[i];
+      e = it.el;
+      w = e.offsetWidth;
+      if (!(c > 0) || !(w * it.grow > c + 1)) { continue; }  // tient sur une ligne, ou feuille pas encore à l'écran
+      it.w = w;
+      it.c = c;
+      it.h = e.offsetHeight;
+      it.fs = parseFloat(window.getComputedStyle(e, null).fontSize);
+      if (it.fs > 0) { todo.push(it); }
+    }
+    for (i = 0; i < items.length; i++) { e = items[i].el; e.style.whiteSpace = ""; e.style.display = ""; }
+    for (i = 0; i < todo.length; i++) {
+      it = todo[i];
+      words = it.text.split(/\s+/);
+      longest = 1;
+      for (k = 0; k < words.length; k++) { longest = Math.max(longest, words[k].length); }
+      // place du mot le plus long et d'une espace, d'après la largeur moyenne d'une lettre
+      it.word = (longest + 1) * it.w / Math.max(1, it.text.length);
+      it.n = Math.ceil(it.w * it.grow / it.c);  // le nombre de lignes qu'il faut au texte
+      e = it.el;
+      e.style.width = balancedWidth(it, it.n);
+    }
+    // Un texte qui remplit presque ses lignes n'a pas pu avoir la largeur qui garantit le repli (elle dépasse la
+    // feuille) : s'il a pris une ligne de plus, autant la lui donner pour de bon, en parts égales. Trois lignes
+    // égales valent mieux que deux lignes pleines et un mot seul.
+    for (i = 0; i < todo.length; i++) {
+      it = todo[i];
+      if (it.h > 0 && it.el.offsetHeight > it.n * it.h + 2) { again.push(it); }
+    }
+    for (i = 0; i < again.length; i++) {
+      it = again[i];
+      it.n++;
+      e = it.el;
+      e.style.width = balancedWidth(it, it.n);
+    }
+    // un mot bien plus large que prévu a pu coûter encore une ligne : ce bloc reprend alors toute la largeur
+    for (i = 0; i < again.length; i++) {
+      it = again[i];
+      if (it.el.offsetHeight > it.n * it.h + 2) { it.el.style.width = ""; }
+    }
+    if (todo.length) { report({ ev: "feuille : lignes équilibrées", n: todo.length, sur: items.length, enPlus: again.length }); }
+  }
   // withDots : un décompte de l'intro en tête de feuille (chansons du karaoké calées)
   function fillSheet(sh, lns, loose, withDots) {
-    var i, row, txt, sp;
+    var i, row, txt, tr, sp;
     sh.lines = lns && lns.length ? lns : null;
     sh.loose = !!loose;
     sh.layer = sh.loose || sh.gpu;
     sh.idx = -2; sh.y = null; sh.lastY = null; sh.measured = false; sh.off = 0;
-    sh.rows = []; sh.texts = []; sh.segs = null; sh.stops = null; sh.cur = -1;
+    sh.rows = []; sh.texts = []; sh.trs = []; sh.segs = null; sh.stops = null; sh.cur = -1;
     sh.dots = null; sh.dotSpans = []; sh.dotN = -2; sh.geo = false;
     clear(sh.inner);
     sh.inner.style.top = "0px";
@@ -923,10 +1149,21 @@
       row = el("div", "s-line");
       txt = el("div", "s-text", sh.lines[i].text || "");
       row.appendChild(txt);
-      if (sh.lines[i].tr) { row.appendChild(el("div", "s-tr", sh.lines[i].tr)); }
+      tr = sh.lines[i].tr ? el("div", "s-tr", sh.lines[i].tr) : null;
+      if (tr) { row.appendChild(tr); }
       sh.inner.appendChild(row);
       sh.rows.push(row);
       sh.texts.push(txt);
+      sh.trs.push(tr);
+    }
+    // l'équilibrage est un confort : une erreur ne doit pas coûter la feuille, les lignes se replient comme avant
+    try { balance(sh); }
+    catch (e) {
+      report({ ev: "feuille : erreur", msg: "équilibrage : " + String(e && e.message) });
+      for (i = 0; i < sh.texts.length; i++) {
+        sh.texts[i].style.cssText = "";
+        if (sh.trs[i]) { sh.trs[i].style.cssText = ""; }
+      }
     }
   }
   // d : rang de la ligne par rapport à celle du moment. Avec des temps à l'estime, les deux voisines sont
@@ -1166,10 +1403,10 @@
   }
   raf(tick);
 
-  function shiftLyrics(d) {
+  function shiftLyrics(d, who) {
     function said(adj) {
-      toast(adj === 0 ? "Paroles : calage d'origine"
-        : "Paroles " + (adj > 0 ? "retardées" : "avancées") + " de " + Math.abs(adj).toFixed(2).replace(".", ",") + " s");
+      toast((adj === 0 ? "Paroles : calage d'origine"
+        : "Paroles " + (adj > 0 ? "retardées" : "avancées") + " de " + Math.abs(adj).toFixed(2).replace(".", ",") + " s") + (who || ""));
     }
     if (listen) {  // mode écoute : un seul décalage, gardé d'un morceau à l'autre
       if (!lzSheet.lines) { return; }
@@ -1185,20 +1422,28 @@
     said(lyrAdj);
   }
 
+  // Sous le nom de qui chante, pendant la chanson : la ligne d'état de l'appli (« Ensuite : … », « En
+  // préparation : … »). Visible au début et à la fin de la chanson, et 8 s chaque fois que son texte change
+  // (une chanson ajoutée, une étape de préparation). La même ligne est au bas de l'écran « C'est au tour de »,
+  // où elle annonce la suite. Sans ligne d'état (ancien karaoke.py, démonstration) : la tête de la file.
+  var nuText = "", nuUntil = 0;
+  function showNextUp() {
+    var cur = video.currentTime || 0, left = video.duration - cur;
+    toggle($("nextup"), "show", !!nuText && hasSrc && (cur < 12 || left < 25 || new Date().getTime() < nuUntil));
+  }
   function updateNextUp() {
-    var nu = $("nextup"), next = state && state.queue && state.queue[0];
-    clear(nu);
-    if (!next || hasLine) { toggle(nu, "show", false); return; }
-    nu.appendChild(D.createTextNode("Ensuite : "));
-    nu.appendChild(el("span", "who", next.by || "?"));
-    nu.appendChild(D.createTextNode(" — " + (next.title || "")));
+    var next = state && state.queue && state.queue[0];
+    var t = hasLine ? clean(state.line) : next ? "Ensuite : " + (next.by || "?") + " — " + (next.title || "") : "";
+    if (t !== nuText) { nuText = t; nuUntil = new Date().getTime() + 8000; }
+    $("nextup").textContent = t;
+    $("ilNext").textContent = t;
+    showNextUp();
   }
 
   // ---------- vidéo ----------
   video.addEventListener("timeupdate", function () {
-    var left = video.duration - video.currentTime;
-    if (sw) { return; }
-    toggle($("nextup"), "show", !hasLine && !!(state && state.queue && state.queue[0]) && (video.currentTime < 12 || left < 25));
+    if (sw) { return; }  // changement de niveau de voix : l'horloge repasse par zéro
+    showNextUp();
   }, false);
   video.addEventListener("playing", function () {
     // changement de niveau de voix : swStep prend la suite, et rend compte par « voix changée »
@@ -1245,7 +1490,7 @@
       if (currentQid !== null) { if (demo) { endDemo(); } else { wsSend({ t: "skip", qid: currentQid }); } }
     }
     else if (code === k.KEY_ENTER || code === k.KEY_PLAY || code === k.KEY_PAUSE) {
-      if (hasSrc && !sw) { if (video.paused) { video.play(); } else { video.pause(); } }
+      togglePause("");
     }
     else if (code === k.KEY_RED) { setVoice(0); }
     else if (code === k.KEY_GREEN) { setVoice(1); }

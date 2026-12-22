@@ -8,7 +8,9 @@ que le pare-feu Windows lui ouvre) :
    à partir de `widget/`.
 2. Fonctionnement : la coquille installée charge `live/boot.js` (/tv/...) à chaque lancement ;
    les vidéos viennent de `../cache` (/media/...) ; /ws/tv et /qr.svg sont relayés tels quels
-   vers l'appli karaoké (`karaoke.py`, 127.0.0.1:8765), qui n'écoute pas sur le réseau.
+   vers l'appli karaoké (`karaoke.py`, 127.0.0.1:8765), qui n'écoute pas sur le réseau ;
+   /affiche/<id>.jpg est l'image du clip, floue et assombrie, que la TV met en fond quand elle
+   annonce le tour de quelqu'un (elle ne sait pas flouter elle-même : ffmpeg le fait ici).
 
 Tout est consigné dans `sync.log`, y compris ce que la TV renvoie sur /report.
 
@@ -21,7 +23,9 @@ import re
 import select
 import socket
 import struct
+import subprocess
 import sys
+import threading
 import time
 import zipfile
 import zlib
@@ -47,6 +51,44 @@ TYPES = {".js": "application/javascript; charset=utf-8", ".html": "text/html; ch
          ".css": "text/css; charset=utf-8", ".png": "image/png", ".svg": "image/svg+xml", ".mp4": "video/mp4",
          ".m4a": "audio/mp4"}
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+# Fond de l'écran « C'est au tour de » de la TV : l'image que karaoke.py tire du clip (`<id>.jpg` du cache),
+# traitée comme le fait l'écran Chrome par un filtre CSS (tv.html, #ilBg : image agrandie à 138 % de la largeur
+# de l'écran pour que les bandes noires d'un clip en 4/3 en sortent, flou de 5 % de la hauteur, luminosité
+# 42 %, couleurs avivées de 25 %), et rendue aux dimensions de la fenêtre de la TV (960x540), qui n'a plus
+# qu'à l'afficher. Rien n'est écrit sur le disque : les images faites restent en mémoire (une dizaine de Ko
+# chacune, un quart de seconde de ffmpeg la première fois).
+POSTER_NAME = re.compile(r"^[A-Za-z0-9_-]{11}\.jpg$")
+POSTER_FILTER = ("scale=1325:746:force_original_aspect_ratio=increase,gblur=sigma=27,crop=960:540,"
+                 "hue=s=1.25,lutrgb=r=val*0.42:g=val*0.42:b=val*0.42")
+POSTERS_MAX = 300
+posters: dict = {}
+posters_lock = threading.Lock()
+
+
+def blurred_poster(src: Path):
+    """Octets JPEG de l'image `src` floue et assombrie, ou None si ffmpeg n'a rien donné (la TV garde alors
+    son fond de couleur). Un échec n'est pas retenu : la chanson suivante refera l'essai."""
+    try:
+        key = (src.name, src.stat().st_mtime_ns)
+    except OSError:
+        return None
+    with posters_lock:
+        if key in posters:
+            return posters[key]
+    try:
+        out = subprocess.run(["ffmpeg", "-v", "error", "-i", str(src), "-vf", POSTER_FILTER, "-frames:v", "1",
+                              "-q:v", "3", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"],
+                             capture_output=True, timeout=20,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out[:2] != b"\xff\xd8":
+        return None
+    with posters_lock:
+        if len(posters) >= POSTERS_MAX:
+            posters.clear()
+        posters[key] = out
+    return out
 
 
 def png(w: int, h: int, rgb=(255, 79, 139)) -> bytes:
@@ -221,6 +263,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.websocket()
         if path.startswith("/media/") and MEDIA_NAME.match(path[7:]) and (CACHE / path[7:]).is_file():
             return self.send_file(CACHE / path[7:])
+        if path.startswith("/affiche/") and POSTER_NAME.match(path[9:]) and (CACHE / path[9:]).is_file():
+            data = blurred_poster(CACHE / path[9:])
+            return self.reply(200, data, "image/jpeg") if data else self.reply(404, "affiche indisponible")
         if path.startswith("/tv/"):
             f = (LIVE / path[4:]).resolve()
             if LIVE.resolve() in f.parents and f.is_file():

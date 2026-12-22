@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Aperçu de l'écran de la TV</title>
+<style>
+  html, body { margin: 0; width: 960px; height: 540px; overflow: hidden; background: #000; font-family: sans-serif; }
+</style>
+</head>
+<body>
+<div id="boot"></div>
+<script>
+// Aperçu, sur le PC, de ce que live/boot.js affiche sur la TV : le même code, dans une fenêtre de 960x540, avec
+// une fausse appli karaoké et une fausse vidéo (aucun son, rien n'est lu). Il sert à vérifier une mise en page
+// sans la TV. Ce n'est pas une preuve : le moteur de la TV (WebKit de 2012) et sa police ne sont pas ceux d'ici.
+//
+//   apercu.html?ecran=accueil | tour | chanson | ecoute
+//     t=41            où en est la chanson ou le morceau, en secondes (figé ; joue=1 pour que le temps avance)
+//     server=…        d'où viennent le QR code et l'image floutée (/affiche/) : par défaut le serveur TV du PC,
+//                     http://127.0.0.1, s'il tourne
+//     id=…            identifiant de la chanson (11 caractères), pour son image
+//     fond=…          image mise à la place de la vidéo, pour juger les paroles sur un clip clair
+//     affiche=0       chanson sans image ; voix=0 : sans niveaux de voix ; relais=0 : relais injoignable
+//     ligne=…         ligne d'état de l'appli ; bandeau=… : un message passe en haut de l'écran
+//     tour : l'écran « C'est au tour de » reste affiché (son décompte est arrêté)
+//     fige=1          sans fondus (pour une capture d'écran, qui ne les laisse pas finir)
+var Q = new URLSearchParams(location.search);
+var SERVER = Q.get("server") || "http://127.0.0.1";
+var ECRAN = Q.get("ecran") || "accueil";
+var ID = Q.get("id") || "AAAAAAAAAAA";
+var T = parseFloat(Q.get("t") || "41"), T0 = performance.now(), JOUE = Q.get("joue") === "1";
+
+// Fausse vidéo : rien n'est chargé ni joué, l'horloge est celle de l'aperçu
+var vp = HTMLVideoElement.prototype, srcs = new WeakMap();
+Object.defineProperty(vp, "src", { configurable: true, get: function () { return srcs.get(this) || ""; }, set: function (v) { srcs.set(this, v); } });
+Object.defineProperty(vp, "currentTime", { configurable: true, get: function () { return JOUE ? T + (performance.now() - T0) / 1000 : T; }, set: function (v) { T = v; T0 = performance.now(); } });
+Object.defineProperty(vp, "duration", { configurable: true, get: function () { return 200; } });
+Object.defineProperty(vp, "paused", { configurable: true, get: function () { return false; } });
+vp.load = function () {};
+vp.play = function () {};
+vp.pause = function () {};
+if (Q.get("fond")) {
+  document.write('<style>#video{background:#000 url("' + encodeURI(Q.get("fond")) + '") center/cover no-repeat !important}</style>');
+}
+if (Q.get("fige") === "1") { document.write("<style>*{-webkit-transition:none !important;transition:none !important}</style>"); }
+
+// Paroles inventées pour l'exemple (aucune ne vient d'une chanson)
+var paroles = { found: true, rev: "ap01", lines: [
+  { t: 7.2, end: 10.7, text: "Первая строка для проверки экрана", tr: "Piérvaïa stroka dlia provérki èkrana" },
+  { t: 16, end: 20.2, text: "Третья строка немного длиннее второй", tr: "Triétia stroka némnogo dlinnéïé ftoroï" },
+  { t: 22.9, end: 26.6, text: "Здесь слова придуманы для примера", tr: "Zdés slova pridoumany dlia priméra" },
+  { t: 31.9, end: 37.2, text: "Цвет бежит по строке слева направо", tr: "Tsvét béjit po stroké sléva napravo" },
+  { t: 38, end: 46, text: "Очень длинная строка, которая не помещается в одну линию и складывается пополам",
+    tr: "Otchén dlinnaïa stroka, katoraïa né pomechtchaïétsa v odnou liniou i skladyvaïétsa popolam" },
+  { t: 46.5, end: 51.5, text: "Предпоследняя строка этого примера", tr: "Prédposlédniaïa stroka ètovo priméra" },
+  { t: 53.7, end: 57.9, text: "Последняя строка, и песня кончается", tr: "Poslédniaïa stroka, i pésnia kontchaïétsa" },
+  { t: 60, end: 64, text: "Ещё одна строка после неё", tr: "Iechtcho odna stroka poslé niéïo" },
+  { t: 66, end: 70, text: "И самая последняя", tr: "I samaïa poslédniaïa" }] };
+var francais = { found: true, rev: "ap02", lines: [
+  { t: 8, end: 12, text: "Une première ligne pour voir l'écran" },
+  { t: 14, end: 19, text: "Puis une deuxième, un peu plus longue que la première" },
+  { t: 22, end: 27, text: "Les mots sont inventés pour l'exemple" },
+  { t: 30, end: 36, text: "La couleur court le long de la ligne" },
+  { t: 38, end: 46, text: "Une ligne vraiment très longue, qui ne tient pas sur la largeur de l'écran et se replie en deux moitiés" },
+  { t: 47, end: 52, text: "La suivante attend juste en dessous" },
+  { t: 54, end: 58, text: "Et la dernière ligne arrive" },
+  { t: 60, end: 64, text: "Encore une après elle" }] };
+var file = [
+  { qid: 2, title: "Une chanson au titre assez long pour être coupé au bord", by: "Paul", status: "ready", mode: "kara" },
+  { qid: 3, title: "Deuxième chanson", by: "Léa", status: "preparing", step: "retrait de la voix", mode: "kara" },
+  { qid: 4, title: "Troisième chanson", by: "Tom", status: "ready", mode: "kara" }];
+var chanson = { qid: 1, title: "Titre de la chanson — Nom du groupe", by: "Anna", status: "ready", mode: "kara", duration: 200,
+  src: "/media/" + ID + ".v35.mp4", lyrics: Q.get("paroles") === "fr" ? francais : paroles };
+if (Q.get("affiche") !== "0") { chanson.poster = "/media/" + ID + ".jpg"; }
+if (Q.get("voix") !== "0") {
+  chanson.voices = [{ pct: 12, src: "/media/" + ID + ".kara.mp4" }, { pct: 35, src: chanson.src }, { pct: 100, src: "/media/" + ID + ".mp4" }];
+}
+var etat = { t: "state", room: "KIWI", url: "https://exemple.org/KIWI", relay: Q.get("relais") !== "0", queue: file, now: null,
+  line: Q.get("ligne") !== null ? Q.get("ligne") : "Ensuite : Paul — Une chanson au titre assez long pour être coupé au bord" };
+if (ECRAN === "tour" || ECRAN === "chanson") { etat.now = chanson; }
+if (ECRAN === "ecoute") {
+  etat.listen = { id: "m1", title: "Titre du morceau", artist: "Artiste", album: "Album", cover: null, duration: 200, pos: T, playing: JOUE, lyrics: francais };
+}
+if (ECRAN === "tour") {  // le décompte de l'écran « C'est au tour de » ne tourne pas : il reste affiché
+  var vraiSetInterval = window.setInterval;
+  window.setInterval = function (f, ms) { return ms === 1000 ? 0 : vraiSetInterval.apply(window, arguments); };
+}
+
+// Fausse appli karaoké : elle envoie l'état choisi, puis le bandeau demandé
+window.WebSocket = function () {
+  var ws = this;
+  ws.readyState = 1;
+  ws.send = function (s) { console.log("écran -> appli", s); };
+  setTimeout(function () {
+    if (ws.onopen) { ws.onopen(); }
+    ws.onmessage({ data: JSON.stringify(etat) });
+    if (Q.get("bandeau")) {
+      setTimeout(function () { ws.onmessage({ data: JSON.stringify({ t: "toast", text: Q.get("bandeau") }) }); }, ECRAN === "chanson" ? 6500 : 200);
+    }
+  }, 0);
+};
+window.XMLHttpRequest = function () { this.open = function () {}; this.send = function () {}; };  // ni rechargement à chaud ni démonstration
+// le journal que la TV envoie au PC part ici dans la console
+window.Image = function () {
+  var o = {};
+  Object.defineProperty(o, "src", { set: function (u) { var m = /[?&]d=([^&]*)/.exec(u); if (m) { console.log("journal", decodeURIComponent(m[1])); } } });
+  return o;
+};
+</script>
+<script src="../live/boot.js"></script>
+<script>
+// la vraie vidéo dit quatre fois par seconde où elle en est
+setInterval(function () { var v = document.getElementById("video"); if (v) { v.dispatchEvent(new Event("timeupdate")); } }, 250);
+</script>
+</body>
+</html>

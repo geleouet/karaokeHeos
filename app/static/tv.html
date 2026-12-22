@@ -4,33 +4,40 @@
 <meta charset="utf-8">
 <title>Karaoké — TV</title>
 <style>
-  :root { --bg: #14101f; --text: #f3eefc; --muted: #a99fc2; --accent: #ff4f8b; --accent2: #ffb347; }
+  /* Deux couleurs, un sens chacune : le rose pour les personnes (qui chante, qui a ajouté), l'ambre pour ce qui
+     se chante à l'instant et pour le code de la salle. Police : Bahnschrift, la police de signalétique de
+     Windows, dont la largeur se règle (--serre) : une ligne de paroles plus haute pour la même largeur, donc
+     lisible de plus loin. Sur un poste qui ne l'a pas, la police du système prend sa place. */
+  :root { --bg: #100c1a; --text: #fbf7ff; --muted: #b9aed4; --accent: #ff4f8b; --accent2: #ffbe55;
+    --font: Bahnschrift, "Segoe UI", system-ui, Roboto, sans-serif; --serre: 87.5%;
+    --ombre: 0 .25vh .7vh #000e, 0 0 .25vh #000; }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: var(--text);
-    font-family: system-ui, "Segoe UI", Roboto, sans-serif; cursor: none; }
+    font-family: var(--font); cursor: none; }
   .screen { position: fixed; inset: 0; display: none; }
   .screen.on { display: flex; }
 
-  /* Accueil : QR code + file */
-  #idle { background: radial-gradient(ellipse at 30% 20%, #3b1d4f 0%, var(--bg) 60%); padding: 6vh 6vw; gap: 6vw; align-items: center; }
+  /* Accueil : QR code + file. Deux lueurs de scène sur le fond, rien d'autre. */
+  #idle { background: radial-gradient(70vh 60vh at 24% 16%, #45215c 0%, #45215c00 72%),
+      radial-gradient(80vh 55vh at 88% 96%, #4a1736 0%, #4a173600 70%), var(--bg);
+    padding: 6vh 6vw; gap: 6vw; align-items: center; }
   #idle .left { flex: 1.1; }
-  #idle h1 { font-size: 9vh; margin: 0 0 2vh; line-height: 1; }
-  #idle h1 span { color: var(--accent); }
-  #idle .how { font-size: 3.4vh; color: var(--muted); margin: 0 0 4vh; }
-  #idle .url { font-size: 4.2vh; font-weight: 700; }
-  #idle .url b { color: var(--accent2); letter-spacing: .3vh; }
-  #idle .qr { display: inline-block; background: #fff; padding: 2vh; border-radius: 3vh; }
-  #idle .qr img { display: block; width: 46vh; height: 46vh; }
+  #idle h1 { font-size: 10vh; font-weight: 700; font-stretch: var(--serre); margin: 0 0 1.6vh; line-height: 1; }
+  #idle .how { font-size: 3.4vh; color: var(--muted); margin: 0 0 4vh; max-width: 30em; }
+  #idle .url { font-size: 4.2vh; font-weight: 600; color: var(--muted); }
+  #idle .url b { color: var(--accent2); font-weight: 700; font-size: 1.5em; letter-spacing: .08em; }
+  #idle .qr { display: inline-block; background: #fff; padding: 2vh; border-radius: 2.4vh; }
+  #idle .qr img { display: block; width: 44vh; height: 44vh; }
   #idle .right { flex: 1; align-self: stretch; display: flex; flex-direction: column; justify-content: center; }
-  #idle h2, .waiting h2 { font-size: 2.6vh; text-transform: uppercase; letter-spacing: .4vh; color: var(--muted); margin: 0 0 2vh; }
+  #idle h2, .waiting h2 { font-size: 3.2vh; font-weight: 600; color: var(--muted); margin: 0 0 1.6vh; }
   ol.queue { list-style: none; margin: 0; padding: 0; counter-reset: q; }
-  ol.queue li { counter-increment: q; display: flex; gap: 2vh; align-items: baseline; font-size: 3.4vh; padding: 1.2vh 0;
-    border-bottom: 1px solid #ffffff14; }
-  ol.queue li::before { content: counter(q); color: var(--accent2); font-weight: 800; width: 4vh; flex: none; }
+  ol.queue li { counter-increment: q; display: flex; gap: 2vh; align-items: baseline; font-size: 3.6vh; padding: 1.3vh 0;
+    border-bottom: 1px solid #ffffff1c; }
+  ol.queue li::before { content: counter(q); color: var(--accent2); font-weight: 700; width: 4vh; flex: none; }
   ol.queue .who { color: var(--accent); font-weight: 700; flex: none; }
-  ol.queue .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #e5dcf7; }
-  ol.queue .st { font-size: 2.2vh; color: var(--muted); flex: none; margin-left: auto; }
-  .empty { font-size: 3.4vh; color: var(--muted); }
+  ol.queue .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-stretch: var(--serre); }
+  ol.queue .st { font-size: 2.3vh; color: var(--muted); flex: none; margin-left: auto; }
+  .empty { font-size: 3.6vh; color: var(--muted); }
 
   /* Lecture */
   #play { background: #000; }
@@ -40,72 +47,101 @@
   #ytWrap.on { display: block; }
   #ytWrap iframe { width: 100%; height: 100%; border: 0; pointer-events: none; }
   .corner { position: fixed; right: 2vh; top: 2vh; display: flex; align-items: center; gap: 1.5vh; padding: 1vh 1.4vh;
-    background: #000a; border-radius: 1.6vh; font-size: 2vh; color: #fff; opacity: .85; }
+    background: #000a; border-radius: 1.6vh; font-size: 2.1vh; color: #fff; opacity: .9; }
   .corner img { width: 9vh; height: 9vh; background: #fff; border-radius: .8vh; padding: .4vh; }
-  .corner b { color: var(--accent2); letter-spacing: .2vh; }
-  .nextup { position: fixed; left: 2vh; bottom: 2vh; padding: 1vh 1.6vh; background: #000a; border-radius: 1.6vh;
-    font-size: 2.4vh; opacity: 0; transition: opacity .6s; max-width: 60vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .nextup.show { opacity: .9; }
-  .nextup .who { color: var(--accent); font-weight: 700; }
+  .corner b { color: var(--accent2); font-size: 1.25em; letter-spacing: .08em; }
+  /* Qui chante, et quoi : en haut à gauche pendant toute la chanson, pour qui entre dans la pièce. La ligne
+     d'état de l'appli (« Ensuite : … ») vient dessous : en bas à gauche, elle passait sur les paroles. */
+  .bill { position: fixed; left: 0; right: 0; top: 0; height: 24vh; padding: 2.2vh 3vh; pointer-events: none;
+    background: linear-gradient(to bottom, #000b 0%, #0006 45%, #0000 100%); }
+  .bill-who { font-size: 4.4vh; font-weight: 700; font-stretch: var(--serre); line-height: 1.05; color: var(--accent);
+    text-shadow: var(--ombre); max-width: 70vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bill-title { font-size: 2.8vh; margin-top: .5vh; text-shadow: var(--ombre); max-width: 70vw;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nextup { margin-top: 1.1vh; font-size: 2.3vh; color: var(--muted); text-shadow: var(--ombre); opacity: 0;
+    transition: opacity .6s; max-width: 70vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nextup.show { opacity: 1; }
 
   .tag { display: inline-block; margin-top: 3vh; font-size: 2.6vh; padding: .6vh 1.6vh; border-radius: 99vh;
-    background: #ffffff1a; color: #f5c6dc; }
+    background: #ffffff1f; color: #ffd3e3; }
 
   /* Feuille de paroles : plusieurs lignes à la fois, celle du moment mise en avant, les précédentes estompées.
      C'est l'affichage de toutes les paroles depuis le 2026-12-21 (« L'affichage façon Deezer est mieux,
      possible de l'avoir partout ») : par-dessus le clip pendant une chanson du karaoké, et en mode écoute. */
-  .sheet { position: fixed; left: 0; right: 0; bottom: 0; height: 56vh; display: none; overflow: hidden; text-align: center;
-    background: linear-gradient(to top, #000e 0%, #000c 60%, transparent 100%);
-    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 24%, #000 80%, transparent 100%);
-    mask-image: linear-gradient(to bottom, transparent 0%, #000 24%, #000 80%, transparent 100%); }
+  /* Les lettres portent leur propre ombre (--ombre) : elles restent lisibles sur une image claire, et le voile
+     noir sous la feuille peut être plus léger qu'avant, le clip reste visible. Ce voile est un élément à part
+     (.veil) : le fondu du haut et du bas de la feuille ne doit effacer que les lignes, pas le voile, sinon
+     l'image du clip redevenait claire tout en bas de l'écran, sous la dernière ligne. */
+  .sheet { position: fixed; left: 0; right: 0; bottom: 0; height: 58vh; display: none; overflow: hidden; text-align: center;
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 22%, #000 82%, transparent 100%);
+    mask-image: linear-gradient(to bottom, transparent 0%, #000 22%, #000 82%, transparent 100%); }
   .sheet.on { display: block; }
-  .sheet-in { position: absolute; left: 9vw; right: 9vw; top: 0; will-change: transform; }
-  .s-line { padding: 1.2vh 0; opacity: .5; transform-origin: 50% 50%; transition: opacity .4s, transform .4s; }
-  .s-line.past { opacity: .25; }
-  .s-line.near { opacity: .8; }
+  #play .veil { position: fixed; left: 0; right: 0; bottom: 0; height: 60vh; display: none; pointer-events: none;
+    background: linear-gradient(to top, #000d 0%, #000a 45%, #0000 100%); }
+  #play:has(#sheet.on) .veil { display: block; }
+  .sheet-in { position: absolute; left: 8vw; right: 8vw; top: 0; will-change: transform; }
+  .s-line { padding: 1.1vh 0; opacity: .66; transform-origin: 50% 50%; transition: opacity .4s, transform .4s; }
+  .s-line.past { opacity: .3; }
+  .s-line.near { opacity: .85; }
   .s-line.cur { opacity: 1; transform: scale(1.06); }
-  .sheet.sweep .s-line.cur { transform: scale(1.15); }
-  .s-text { font-size: 4.4vh; font-weight: 700; line-height: 1.2; }
-  .s-tr { font-size: 2.6vh; font-style: italic; color: #f5c6dc; margin-top: .3vh; }
-  .sheet.sweep .s-text { font-size: 5vh; }
-  .sheet.sweep .s-tr { font-size: 2.9vh; }
+  .sheet.sweep .s-line.cur { transform: scale(1.14); }
+  /* text-wrap: balance : une ligne trop longue se replie en deux moitiés égales, pas en une ligne pleine suivie
+     d'un mot seul (le balayage mesure les boîtes du texte tel qu'il est replié : wordStops) */
+  .s-text { font-size: 5vh; font-weight: 600; font-stretch: var(--serre); line-height: 1.16; text-shadow: var(--ombre);
+    text-wrap: balance; }
+  .s-tr { font-size: 3vh; font-stretch: var(--serre); color: #ffd3e3; margin-top: .2vh; text-shadow: var(--ombre);
+    text-wrap: balance; }
+  .sheet.sweep .s-text { font-size: 5.6vh; }
+  .sheet.sweep .s-tr { font-size: 3.3vh; }
   /* Le balayage de couleur est porté par un élément en ligne, pas par le bloc : son fond suit le texte comme
      une seule longue bande, d'une ligne affichée à la suivante. Posé sur le bloc, il colorait les deux lignes
-     d'un texte replié en même temps, et une ligne courte (centrée) trop tard puis trop vite. */
-  .sheet.sweep .s-line.cur .s-text span { color: transparent; padding: .12em 0;
+     d'un texte replié en même temps, et une ligne courte (centrée) trop tard puis trop vite.
+     Ses lettres sont transparentes (le fond se voit au travers) : une ombre de texte passerait devant la
+     couleur, d'où l'ombre portée par un filtre, qui s'applique au résultat. */
+  .sheet.sweep .s-line.cur .s-text span { color: transparent; padding: .12em 0; text-shadow: none;
     -webkit-box-decoration-break: slice; box-decoration-break: slice;
     background: linear-gradient(90deg, var(--accent2) var(--p, 0%), #fff var(--p, 0%));
-    -webkit-background-clip: text; background-clip: text; }
+    -webkit-background-clip: text; background-clip: text;
+    filter: drop-shadow(0 .22vh .5vh #000d) drop-shadow(0 0 .14vh #000); }
   /* décompte avant la première ligne : des points au-dessus d'elle, pendant les 4 dernières secondes de l'intro */
-  .s-dots { height: 5vh; line-height: 5vh; font-size: 3.6vh; letter-spacing: 1.2vh; color: var(--accent2); }
+  .s-dots { height: 5vh; line-height: 5vh; font-size: 3.6vh; letter-spacing: 1.2vh; color: var(--accent2);
+    text-shadow: var(--ombre); }
 
   /* Mode écoute : le morceau que l'ampli joue, quand le karaoké se tait */
-  #listen { background: radial-gradient(ellipse at 30% 20%, #3b1d4f 0%, var(--bg) 60%); }
+  #listen { background: radial-gradient(70vh 60vh at 24% 16%, #45215c 0%, #45215c00 72%), var(--bg); }
   #lzBg { position: absolute; inset: -8vh; background-size: cover; background-position: center;
     filter: blur(6vh) brightness(.38) saturate(1.2); }
   .lz-head { position: fixed; left: 4vw; top: 4vh; right: 24vw; display: flex; align-items: center; gap: 3vh; }
   .lz-head img { width: 16vh; height: 16vh; border-radius: 1.6vh; object-fit: cover; background: #ffffff14; flex: none;
     box-shadow: 0 1vh 4vh #0008; }
-  .lz-tag { font-size: 2.2vh; color: var(--muted); text-transform: uppercase; letter-spacing: .3vh; }
-  .lz-title { font-size: 5.4vh; font-weight: 800; line-height: 1.1; margin-top: .8vh; }
-  .lz-artist { font-size: 3.4vh; color: #f5c6dc; margin-top: .8vh; }
-  #lzSheet { top: 24vh; bottom: 3vh; height: auto; background: none; }
-  #lzSheet .s-text { font-size: 5vh; }
-  #lzSheet .s-tr { font-size: 2.9vh; }
+  .lz-tag { font-size: 2.4vh; color: var(--muted); }
+  .lz-title { font-size: 5.6vh; font-weight: 700; font-stretch: var(--serre); line-height: 1.1; margin-top: .6vh; }
+  .lz-artist { font-size: 3.4vh; color: #ffd3e3; margin-top: .8vh; }
+  #lzSheet { top: 24vh; bottom: 3vh; height: auto; }
+  #lzSheet .s-text { font-size: 5.6vh; }
+  #lzSheet .s-tr { font-size: 3.3vh; }
   #lzNone { position: fixed; left: 0; right: 0; top: 54vh; text-align: center; font-size: 3.4vh; color: var(--muted); }
 
   /* Barre d'avancement du morceau, tout en bas */
-  #prog { position: fixed; left: 0; right: 0; bottom: 0; height: .7vh; background: #ffffff24; display: none; }
+  #prog { position: fixed; left: 0; right: 0; bottom: 0; height: .8vh; background: #ffffff24; display: none; }
   #prog.on { display: block; }
   #prog div { height: 100%; background: var(--accent2); transform-origin: 0 50%; transform: scaleX(0); }
 
-  /* Intermède : à qui le tour */
-  #interlude { background: radial-gradient(ellipse at center, #5a1f3f 0%, var(--bg) 70%); flex-direction: column;
+  /* Intermède : à qui le tour. Le fond est l'image du clip qui arrive, floue et assombrie : chaque chanson
+     s'annonce avec ses propres couleurs (sans image, les lueurs de l'accueil). */
+  #interlude { background: radial-gradient(90vh 70vh at 50% 42%, #5a1f3f 0%, #5a1f3f00 72%), var(--bg); flex-direction: column;
     align-items: center; justify-content: center; text-align: center; padding: 0 8vw; }
-  #interlude .mic { font-size: 12vh; }
-  #interlude .who { font-size: 13vh; font-weight: 800; color: var(--accent); line-height: 1.1; }
-  #interlude .title { font-size: 5vh; margin-top: 3vh; color: #f5c6dc; }
-  #interlude .count { font-size: 4vh; margin-top: 5vh; color: var(--muted); }
+  #interlude > * { position: relative; }   /* au-dessus de l'image de fond */
+  /* agrandie au-delà du cadre : les bandes noires d'un clip en 4/3 sortent de l'écran */
+  #interlude #ilBg { position: absolute; inset: -8vh; background-size: 138% auto; background-position: center;
+    filter: blur(5vh) brightness(.42) saturate(1.25); }
+  #interlude .lead { font-size: 4.4vh; color: var(--muted); text-shadow: var(--ombre); }
+  #interlude .who { font-size: 17vh; font-weight: 700; font-stretch: var(--serre); color: var(--accent); line-height: 1.05;
+    text-shadow: 0 .6vh 3vh #000a; max-width: 84vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #interlude .title { font-size: 5.2vh; margin-top: 2vh; text-shadow: var(--ombre); }
+  #interlude .count { font-size: 3.8vh; margin-top: 5vh; color: var(--accent2); text-shadow: var(--ombre); }
+  #interlude .il-next { position: absolute; left: 6vw; right: 6vw; bottom: 5vh; font-size: 2.8vh; color: var(--muted);
+    text-shadow: var(--ombre); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   /* Attente de téléchargement */
   .waiting { position: fixed; left: 0; right: 0; bottom: 6vh; text-align: center; font-size: 3vh; color: var(--accent2); display: none; }
@@ -114,8 +150,9 @@
   #toast { position: fixed; left: 50%; top: 4vh; transform: translateX(-50%); background: #000c; padding: 1.4vh 3vh;
     border-radius: 99vh; font-size: 3vh; opacity: 0; transition: opacity .3s; }
   #toast.show { opacity: 1; }
-  #status { position: fixed; left: 2vh; top: 2vh; font-size: 2vh; padding: .8vh 1.4vh; border-radius: 1vh;
-    background: #4a1f2b; color: #ffd0d0; display: none; }
+  /* Ce qui ne va pas (relais perdu…) : à droite sous le QR code, le coin gauche étant pris par qui chante */
+  #status { position: fixed; right: 2vh; top: 15.5vh; max-width: 40vw; font-size: 2.2vh; padding: .8vh 1.4vh;
+    border-radius: 1vh; background: #4a1f2bee; color: #ffd0d0; display: none; }
   #status.on { display: block; }
   /* Écran en veille : un autre écran a la main (l'appli de la TV, le plus souvent) et joue la chanson */
   #veille { position: fixed; left: 50%; top: 3vh; transform: translateX(-50%); max-width: 92vw; text-align: center;
@@ -129,7 +166,7 @@
 <body>
 <section class="screen on" id="idle">
   <div class="left">
-    <h1>Karao<span>ké</span></h1>
+    <h1>Karaoké</h1>
     <p class="how">Scanne le QR code avec ton téléphone, cherche ta chanson et ajoute-la à la file.</p>
     <div class="qr"><img id="qrBig" alt=""></div>
     <p class="url" style="margin-top:3vh"><span id="host"></span>/<b id="codeBig"></b></p>
@@ -142,18 +179,25 @@
 </section>
 
 <section class="screen" id="interlude">
-  <div class="mic">🎤</div>
+  <div id="ilBg"></div>
+  <div class="lead">C'est au tour de</div>
   <div class="who" id="ilWho"></div>
   <div class="title" id="ilTitle"></div>
   <div class="tag" id="ilTag" hidden></div>
   <div class="count" id="ilCount"></div>
+  <div class="il-next" id="ilNext"></div>
 </section>
 
 <section class="screen" id="play">
   <video id="video" playsinline></video>
   <div id="ytWrap"></div>
+  <div class="veil"></div>
+  <div class="bill">
+    <div class="bill-who" id="billWho"></div>
+    <div class="bill-title" id="billTitle"></div>
+    <div class="nextup" id="nextup"></div>
+  </div>
   <div class="corner"><img id="qrSmall" alt=""><div>Rejoins<br><b id="codeSmall"></b></div></div>
-  <div class="nextup" id="nextup"></div>
   <div class="sheet" id="sheet"><div class="sheet-in" id="sheetIn"></div></div>
 </section>
 
@@ -282,6 +326,8 @@
     show("interlude");
     $("ilWho").textContent = now.by || "";
     $("ilTitle").textContent = now.title || "";
+    // l'image du clip (quand l'appli en a une) derrière le prénom ; l'adresse vient de l'appli, sur ce poste
+    $("ilBg").style.backgroundImage = now.poster ? `url("${encodeURI(now.poster)}")` : "";
     const found = now.lyrics && now.lyrics.found;
     // `loose` : texte seul, sans fiche synchronisée, que rien n'a pu poser sur la voix ; il défile à l'estime
     const words = found && now.lyrics.loose ? "paroles sans repères de temps" : "paroles à l'écran";
@@ -301,6 +347,8 @@
 
   function play(now) {
     show("play");
+    $("billWho").textContent = now.by || "";
+    $("billTitle").textContent = now.title || "";
     setupLyrics(now);
     setupVoice(now);
     endedQid = null;
@@ -800,13 +848,14 @@
     ecartMs: mix ? Math.round(mix.err * 1000) : null, recalages: mix ? mix.resyncs : 0, volumeVideo: video.volume,
     contexte: actx ? actx.state : null, actx, sortie: gFade, pistes: mix ? [mix.kara, mix.only] : null });
 
-  // Bandeau de gauche pendant la chanson : la ligne d'état de l'appli. Visible au début et à la fin de la
-  // chanson, et 8 s chaque fois que son texte change (une chanson ajoutée, une étape de préparation).
+  // Sous le nom de qui chante, pendant la chanson : la ligne d'état de l'appli. Visible au début et à la fin de
+  // la chanson, et 8 s chaque fois que son texte change (une chanson ajoutée, une étape de préparation). La
+  // même ligne reste au bas de l'écran « C'est au tour de… », où elle annonce la suite.
   let nuText = "", nuUntil = 0;
   function updateNextUp() {
     const line = (state && state.line) || "";
     if (line !== nuText) { nuText = line; nuUntil = performance.now() + 8000; }
-    $("nextup").textContent = line;
+    $("nextup").textContent = $("ilNext").textContent = line;
   }
   setInterval(() => {
     const nu = $("nextup");

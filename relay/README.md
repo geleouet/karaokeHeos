@@ -139,7 +139,9 @@ rm -r /tmp/karaoke-relay-upload
   chargement de la page sur les téléphones, sans redémarrer le service.
 - Redémarrer le service coupe toutes les connexions et oublie les salles. Le PC se reconnecte seul (nouvel
   essai après 1 s, puis de plus en plus espacé jusqu'à 30 s) et rouvre sa salle ; les téléphones la
-  retrouvent ensuite. À éviter au milieu d'une soirée.
+  retrouvent ensuite. L'appli du PC oublie les téléphones qu'elle connaissait dès que sa liaison tombe, et
+  ne compte que ceux qui reviennent : le `phones` de son `/healthz` (ceux qui ont dit leur prénom) ne
+  dépasse pas celui du relais. À éviter au milieu d'une soirée.
 
 ## Le surveiller
 

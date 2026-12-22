@@ -664,6 +664,16 @@ class Party:
             await self.maybe_start()
 
     # ---------- relais ----------
+    def relay_lost(self) -> None:
+        """La liaison au relais vient de tomber : plus aucun téléphone n'est joignable, et le relais ne dira
+        jamais qui est parti entre-temps. Redémarré, il a tout oublié et donne d'autres identifiants de
+        connexion ; resté debout, il ne garde pas les départs pour un PC absent. On oublie donc tout le monde :
+        à la reconnexion, le relais annonce de nouveau chaque téléphone resté dans la salle (« join »), et
+        chacun redit son prénom (« who »). Sans cet oubli, les téléphones d'avant la coupure restaient comptés
+        tant que l'appli tournait (le 22/12/2026 : 4 comptés pour 2 branchés après un redémarrage du relais)."""
+        log.warning("liaison au relais perdue (%d téléphone(s) branché(s))", sum(1 for p in self.people.values() if p))
+        self.people.clear()
+
     async def on_relay(self, data: dict) -> None:
         event = data.get("event")
         if event == "join":
@@ -2111,6 +2121,7 @@ async def relay_client(party: Party, token: str) -> None:
             finally:
                 if party.relay_ws is not None:
                     party.relay_ws = None
+                    party.relay_lost()
                     await party.state_to_tvs()
             await asyncio.sleep(backoff)
             backoff = min(30, backoff * 2)

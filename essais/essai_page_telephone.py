@@ -5,7 +5,9 @@ vraie Party (salle d'essai) ; la recherche de vidéos, l'aide à la saisie et le
 Vérifie le chemin d'un invité, de bout en bout : la page s'ouvre et demande un prénom ; un lien collé part tout
 seul, une seule fois, et donne sa vidéo avec le nom de sa source ; elle s'ajoute à la file ; un lien refusé dit
 pourquoi ; un lien tapé à la main n'appelle ni recherche ni aide à la saisie avant « Chercher » ; une recherche
-ordinaire et son aide à la saisie marchent comme avant ; une vidéo trop longue est signalée avant le clic.
+ordinaire et son aide à la saisie marchent comme avant ; une vidéo trop longue est signalée avant le clic ; la
+chanson en cours tient dans la barre du bas, ses réglages s'ouvrent d'un appui et « Passer » en demande deux ;
+les titres perdent leurs mentions d'éditeur, et rien d'autre.
 
 Chrome (à défaut Edge) est lancé avec un profil neuf dans le dossier de travail, à la taille d'un téléphone, sans
 réseau (toute résolution de nom y échoue). Essai sauté s'il n'y en a pas : la variable KARAOKE_CHROME dit où il
@@ -75,7 +77,11 @@ VU = r"""
   return JSON.stringify({
     dlg: $('nameDlg').open, banner: $('banner').hidden ? '' : $('banner').textContent, who: $('whoami').textContent, rows,
     notices: [...document.querySelectorAll('#notices .notice')].map((n) => [n.className, n.querySelector('span').textContent]),
-    mine: $('mine').hidden ? null : $('mineList').textContent,
+    file: [...document.querySelectorAll('#queue li.item')].map((li) => ({ mienne: li.classList.contains('me'), t: li.querySelector('.t').textContent,
+      par: li.querySelector('.s b').textContent, etat: li.querySelector('.st').textContent, retirer: !!li.querySelector('button') })),
+    barre: $('dock').hidden ? null : { par: $('nowBy').textContent, titre: $('nowTitle').textContent, haut: $('dock').getBoundingClientRect().top,
+      ouverte: $('skip').offsetHeight > 0, passer: $('skip').textContent, volume: $('amp').offsetHeight > 0 ? $('ampName').textContent : null },
+    cherche: $('searchForm').getBoundingClientRect().bottom, marge: parseFloat(getComputedStyle(document.body).paddingBottom),
     aide: $('suggest').hidden ? null : [...$('suggest').children].map((li) => li.textContent),
     invite: $('q').placeholder, largeur: document.documentElement.scrollWidth - window.innerWidth,
   });
@@ -137,8 +143,9 @@ async def scenario(tab, party) -> None:
     c.verifier(len(party.queue) == 1 and party.queue[0]["id"] == locale and party.queue[0]["by"] == "Essai" and party.queue[0]["mode"] == "asis"
                and S.origin(locale) == ("vk", VK), "l'appli la met dans la file sous son identifiant local, qui mène à l'adresse du lien",
                party.queue[:1])
-    c.verifier(v["mine"] is not None and FICHES[VK]["title"] in v["mine"] and any("ajoutée" in t for cls, t in v["notices"] if "ok" in cls),
-               "la page le confirme et la montre dans « Mes chansons »", (v["mine"], v["notices"]))
+    c.verifier(len(v["file"]) == 1 and v["file"][0]["mienne"] and v["file"][0]["retirer"] and v["file"][0]["par"] == "Essai"
+               and v["file"][0]["t"] == FICHES[VK]["title"] and any("ajoutée" in t for cls, t in v["notices"] if "ok" in cls),
+               "la page le confirme et la montre dans la file, marquée comme la mienne, avec de quoi la retirer", (v["file"], v["notices"]))
 
     c.titre("4. un lien qui n'est pas pris")
     await saisir(tab, "https://vimeo.com/123456789", "paste")
@@ -184,7 +191,54 @@ async def scenario(tab, party) -> None:
                "elle s'affiche, marquée trop longue, sans bouton d'ajout", v["rows"])
     await tab.photo("page-telephone.png")
 
-    c.titre("8. la page elle-même")
+    c.titre("8. la chanson en cours, dans la barre du bas")
+    c.verifier(v["barre"] is None, "rien ne joue et aucun ampli : pas de barre", v["barre"])
+    envoyes = []
+
+    async def on_skip(cid, m) -> None:
+        envoyes.append(m)
+
+    async def etat(**champs) -> dict:
+        """Ce que la page montre une fois reçu cet état (à la place de celui de l'appli)."""
+        base = {"t": "state", "now": None, "queue": [], "line": "", "amp": None, "screen": "pc", "ready": 0, "ctl": True}
+        for cid in party.people:
+            await party.to_phone(cid, {**base, **champs})
+        await asyncio.sleep(0.4)
+        return await vu(tab)
+
+    uid = next(p["uid"] for p in party.people.values() if p)
+    joue = {"qid": 90, "id": "essaiBarre1", "title": "Groupe Essai - La Chanson du banc (Clip officiel HD)", "by": "Zoé", "uid": "autre", "mode": "kara"}
+    suite = [{"qid": 91, "id": "essaiBarre2", "title": "Песня (Премьера клипа, 2020)", "by": "Essai", "uid": uid, "status": "ready", "mode": "kara"},
+             {"qid": 92, "id": "essaiBarre3", "title": "Autre (Live 2019)", "by": "Max", "uid": "autre", "status": "preparing", "step": "retrait de la voix", "eta_in": 130}]
+    ampli = {"name": "Ampli", "level": 29, "mute": False, "max": 45, "song": None}
+    vrai_skip, party.on_skip = party.on_skip, on_skip
+    v = await etat(now=joue, queue=suite, amp=ampli)
+    b = v["barre"] or {}
+    c.verifier(b.get("par") == "Zoé" and b.get("titre") == "Groupe Essai - La Chanson du banc" and not b.get("ouverte") and b.get("volume") is None,
+               "fermée, elle dit qui chante et quoi, sans la mention d'éditeur", b)
+    c.verifier(v["cherche"] < 200 and v["marge"] >= 844 - b.get("haut", 0), "la recherche reste en haut de l'écran, et la page peut défiler jusqu'au-dessus de la barre", (v["cherche"], v["marge"], b))
+    c.verifier([(x["t"], x["mienne"], x["etat"]) for x in v["file"]] == [("Песня", True, "prête, c'est la prochaine"), ("Autre (Live 2019)", False, "retrait de la voix, encore 3 min")],
+               "la file dit où en est chaque chanson, et garde « (Live 2019) »", v["file"])
+    await tab.js("(() => { document.getElementById('more').click(); return 1; })()")
+    b = (await vu(tab))["barre"]
+    c.verifier(b["ouverte"] and b["volume"] == "Volume 29", "un appui ouvre les réglages, avec le volume de l'ampli", b)
+    await tab.photo("page-telephone-barre.png")
+    await tab.js("(() => { document.getElementById('skip').click(); return 1; })()")
+    await asyncio.sleep(0.4)
+    b = (await vu(tab))["barre"]
+    c.verifier(not demandes("skip") and "encore" in b["passer"], "un seul appui sur « Passer » ne passe rien, et le dit", (demandes("skip"), b["passer"]))
+    v = await etat(now={**joue, "qid": 93, "by": "Essai", "uid": uid}, queue=[], amp=ampli)
+    await tab.js("(() => { document.getElementById('skip').click(); return 1; })()")
+    await asyncio.sleep(0.4)
+    c.verifier(v["barre"]["par"] == "C'est ton tour !" and not demandes("skip"), "la chanson change entre les deux appuis : la suivante n'est pas passée ; mon tour est annoncé", (v["barre"], demandes("skip")))
+    await tab.js("(() => { document.getElementById('skip').click(); return 1; })()")
+    await c.jusqu_a(lambda: bool(demandes("skip")), 3)
+    c.verifier(len(demandes("skip")) == 1, "le second appui passe la chanson, une seule fois", demandes("skip"))
+    v = await etat(amp=ampli)
+    c.verifier(v["barre"] is not None and not v["barre"]["ouverte"] and v["barre"]["volume"] == "Volume 29", "plus rien ne joue : il ne reste que le volume de l'ampli", v["barre"])
+    party.on_skip = vrai_skip
+
+    c.titre("9. la page elle-même")
     v = await vu(tab)
     c.verifier(not tab.erreurs and not v["banner"], "aucune erreur JavaScript du début à la fin", (tab.erreurs[:3], v["banner"]))
 

@@ -2,7 +2,7 @@
 
 Les vrais tv_page, ws_tv, media et qr_svg de karaoke.py, une vraie Party (salle d'essai, relais absent), une
 chanson fabriquée aux paroles inventées, une fausse appli de la TV et un faux ampli. Vérifie ce que la page
-montre : l'accueil, la veille quand l'appli de la TV a la main, la reconnexion après une coupure, le
+montre : l'accueil, une longue file qui tient dans l'écran, la veille quand l'appli de la TV a la main, la reconnexion après une coupure, le
 rechargement quand la page change ; puis une chanson (annonce, clip, feuille de paroles, ligne du moment,
 balayage mot à mot, décompte de l'intro, phonétique, niveau de la voix, fin) ; puis le mode écoute (paroles du
 morceau de l'ampli, horloge qui survit aux pauses et aux reprises annoncées sans position).
@@ -265,6 +265,23 @@ async def scenario(tab: Onglet, http: aiohttp.ClientSession, party, connexions: 
     v = await tab.vu()
     c.verifier(v["marque"] is None and connexions[n:] == ["embed=1"] and v["ecran"] == "idle" and v["code"] == c.SALLE,
                "elle se recharge seule, sans se dire neuve pour autant, et revient à l'accueil", (v["marque"], connexions[n:]))
+
+    c.titre("4 bis. une longue file, aux titres longs")
+    avant = party.tv_state
+    longue = [{"qid": 100 + k, "id": f"essaiFile{k:02d}", "title": f"Groupe Essai au nom interminable - Chanson {k} dont le titre n'en finit vraiment pas (Clip officiel HD)",
+               "by": "Prénom très long " + str(k), "uid": "u", "status": "preparing" if k else "ready", "step": "en attente du retrait de la voix (2 avant)", "eta_in": 200, "mode": "kara"} for k in range(9)]
+    party.tv_state = lambda: {**avant(), "queue": longue}
+    await party.state_to_tvs()
+    await asyncio.sleep(0.4)
+    d = json.loads(await tab.js("""(() => { const r = [...document.querySelectorAll('#idle .right *, #idle .left *')].filter((e) => e.offsetHeight).map((e) => e.getBoundingClientRect());
+      return JSON.stringify({ n: document.querySelectorAll('#idleQueue li').length, reste: document.getElementById('idleRest').textContent, titre: document.querySelector('#idleQueue .title').textContent,
+        droite: Math.max(...r.map((b) => b.right)) - innerWidth, haut: Math.min(...r.map((b) => b.top)), bas: Math.max(...r.map((b) => b.bottom)) - innerHeight }); })()"""))
+    c.verifier(d["n"] == 6 and d["reste"] == "et 3 autres" and d["droite"] <= 0 and d["haut"] >= 0 and d["bas"] <= 0,
+               "rien ne sort de l'écran ; six chansons montrées, les autres comptées", d)
+    c.verifier(d["titre"].endswith("vraiment pas"), "le titre perd sa mention d'éditeur", d["titre"])
+    await tab.photo("page-file.png")
+    party.tv_state = avant
+    await party.state_to_tvs()
 
     c.titre("5. une chanson : annonce, clip, feuille de paroles")
     item = {"qid": 1, "id": VID, "title": "Groupe Essai - La Chanson du banc", "mode": "kara", "duration": DUREE, "by": "Essai",

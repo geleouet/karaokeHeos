@@ -8,7 +8,7 @@
 <style>
   :root {
     --bg: #14101f; --panel: #1f1930; --panel2: #2a2240; --text: #f3eefc;
-    --muted: #a99fc2; --accent: #ff4f8b; --accent2: #ffb347; --ok: #4fd18b; --err: #ff6b6b;
+    --muted: #a99fc2; --accent: #ff4f8b; --accent2: #ffb347; --ok: #4fd18b; --err: #ff6b6b; --dock: 0px;
   }
   * { box-sizing: border-box; }
   /* Un élément « hidden » ne s'affiche jamais : sans cette règle, un « display: flex » plus bas l'emportait, et
@@ -16,24 +16,17 @@
   [hidden] { display: none !important; }
   html, body { margin: 0; background: var(--bg); color: var(--text);
     font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  body { padding: env(safe-area-inset-top) 0 calc(env(safe-area-inset-bottom) + 24px); }
+  body { padding: env(safe-area-inset-top) 0 calc(env(safe-area-inset-bottom) + var(--dock) + 24px); }
   header { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 10px;
     padding: 12px 16px; background: rgba(20,16,31,.92); backdrop-filter: blur(8px); }
   header h1 { margin: 0; font-size: 20px; letter-spacing: .5px; }
-  header h1 span { color: var(--accent); }
-  .code { margin-left: auto; font-weight: 700; letter-spacing: 3px; color: var(--accent2); }
+  #whoami { margin-left: auto; color: var(--accent); }
   .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: none; }
   .dot.ok { background: var(--ok); } .dot.err { background: var(--err); }
   main { padding: 0 16px; max-width: 640px; margin: 0 auto; }
   .banner { margin: 8px 0 12px; padding: 10px 12px; border-radius: 10px; background: var(--panel2);
     color: var(--muted); font-size: 14px; }
   .banner.err { color: #ffd0d0; background: #4a1f2b; }
-  .now { padding: 14px; border-radius: 14px; margin: 8px 0 18px;
-    background: linear-gradient(135deg, #3b1d4f, #5a1f3f); }
-  .now small { color: #f5c6dc; text-transform: uppercase; font-size: 11px; letter-spacing: 1px; }
-  .now .title { font-size: 18px; font-weight: 650; margin: 4px 0 2px; }
-  .now .by { color: #f5c6dc; font-size: 14px; }
-  .now .actions { margin-top: 10px; display: flex; gap: 8px; }
   form { display: flex; gap: 8px; margin: 0 0 12px; }
   input[type=search], input[type=text] { flex: 1; min-width: 0; padding: 12px 14px; font-size: 16px;
     color: var(--text); background: var(--panel); border: 1px solid #3a3157; border-radius: 12px; outline: none; }
@@ -41,9 +34,10 @@
   button { padding: 12px 16px; font-size: 15px; font-weight: 600; color: #fff; background: var(--accent);
     border: 0; border-radius: 12px; cursor: pointer; }
   button.ghost { background: var(--panel2); color: var(--text); }
-  button.small { padding: 8px 12px; font-size: 14px; }
+  button.small { padding: 8px 12px; font-size: 14px; min-width: 44px; min-height: 44px; }
+  button:focus-visible, input:focus-visible, select:focus-visible, .chip input:focus-visible + span { outline: 2px solid var(--accent2); outline-offset: 2px; }
   button:disabled { opacity: .5; }
-  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); margin: 18px 0 8px; }
+  h2 { font-size: 17px; margin: 24px 0 8px; }
   ul { list-style: none; margin: 0; padding: 0; }
   li.item { display: flex; align-items: center; gap: 10px; padding: 8px; margin-bottom: 6px;
     background: var(--panel); border-radius: 12px; }
@@ -53,17 +47,15 @@
     -webkit-box-orient: vertical; overflow: hidden; }
   li.item .s { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   li.item .pos { width: 26px; text-align: center; color: var(--accent2); font-weight: 700; flex: none; }
-  .status { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--panel2); color: var(--muted); }
-  .status.ready { color: var(--ok); } .status.error { color: var(--err); }
   .empty { color: var(--muted); font-size: 14px; padding: 8px 2px; }
   .hint { color: var(--muted); font-size: 13px; margin: -4px 0 8px; }
   .toggle { display: flex; align-items: center; gap: 8px; font-size: 14px; margin: 0 0 12px; color: var(--text); }
   .toggle input { width: 20px; height: 20px; accent-color: var(--accent); }
-  #toast { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 20px); transform: translateX(-50%);
+  #toast { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + var(--dock) + 16px); z-index: 4; transform: translateX(-50%);
     background: #000c; color: #fff; padding: 10px 16px; border-radius: 999px; font-size: 14px;
     opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 90vw; }
   #toast.show { opacity: 1; }
-  #notices { position: sticky; top: 56px; z-index: 2; display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px; }
+  #notices { position: sticky; top: 68px; z-index: 2; display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px; }
   .notice { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 12px; font-size: 14px;
     box-shadow: 0 4px 14px #0008; }
   .notice.ok { background: #173d2c; color: #c9f5dc; }
@@ -71,15 +63,11 @@
   .notice.wait { background: var(--panel2); color: var(--text); }
   .notice span { flex: 1; }
   .notice button { background: transparent; padding: 0 4px; font-size: 18px; line-height: 1; color: inherit; }
-  .mine { margin: 0 0 14px; padding: 10px 12px; border-radius: 14px; background: var(--panel); border: 1px solid #3a3157; }
-  .mine h2 { margin: 0 0 6px; }
-  .mine .row { display: flex; gap: 8px; align-items: center; padding: 6px 0; font-size: 14px; }
-  .mine .row .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   li.toolong img, li.toolong .meta { opacity: .45; }
   .badge.long { background: #4a1f2b; color: #ffb3c0; }
   .badge.warn { background: #4a3a17; color: #ffd98a; }
   .badge.src { background: #1d3350; color: #a8d0ff; }
-  .badge { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: #173d2c; color: var(--ok); white-space: nowrap; }
+  .badge { font-size: 12px; padding: 2px 7px; border-radius: 999px; background: #173d2c; color: var(--ok); white-space: nowrap; }
   /* Aide à la saisie : chansons proposées pendant la frappe */
   #suggest { margin: -4px 0 12px; }
   #suggest li { display: flex; align-items: center; gap: 10px; padding: 6px 8px; margin-bottom: 4px;
@@ -89,19 +77,6 @@
   #suggest .t { font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #suggest .s, #suggest .d { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #suggest .d { flex: none; }
-  /* Volume de l'ampli */
-  .amp { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; padding: 8px 10px; border-radius: 14px;
-    background: var(--panel); border: 1px solid #3a3157; }
-  .amp .info { flex: 1; min-width: 0; }
-  .amp .name { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .amp .bar { height: 6px; border-radius: 3px; background: var(--panel2); margin-top: 6px; overflow: hidden; }
-  .amp .bar div { height: 100%; width: 0; background: var(--accent2); border-radius: 3px; transition: width .2s; }
-  .amp.muted .bar div { background: var(--muted); }
-  .amp button { min-width: 46px; padding: 10px 0; font-size: 17px; }
-  /* Réglages de la chanson en cours (pause, voix, paroles), quand l'écran les prend */
-  .now .actions { flex-wrap: wrap; align-items: center; }
-  .now .lbl { color: #f5c6dc; font-size: 13px; min-width: 96px; }
-  .now .note { color: #f5c6dc; font-size: 12px; margin-top: 8px; }
   /* « Pour qui ? » : le prénom de qui chantera, quand un téléphone ajoute pour la tablée */
   .toggle select, .toggle input[type=text] { flex: 1; min-width: 0; width: auto; height: auto; padding: 8px 10px;
     font-size: 16px; color: var(--text); background: var(--panel); border: 1px solid #3a3157; border-radius: 10px; }
@@ -118,66 +93,70 @@
   dialog::backdrop { background: #000a; }
   dialog form { flex-direction: column; margin: 0; }
   dialog p { margin: 0 0 12px; color: var(--muted); }
+  /* Réglages de l'ajout, sous la recherche */
+  .opts { display: flex; gap: 8px; margin: 0 0 16px; }
+  .opts .toggle { flex: 1; min-width: 0; margin: 0; }
+  .opts .toggle select, .opts .toggle input { height: 44px; }
+  .chip { position: relative; }
+  .chip span { display: flex; align-items: center; height: 44px; padding: 0 12px; border: 1px solid #3a3157; border-radius: 10px;
+    font-size: 15px; color: var(--muted); white-space: nowrap; }
+  .chip input { position: absolute; opacity: 0; }
+  .chip input:checked + span { color: var(--accent2); border-color: var(--accent2); font-weight: 600; }
+  /* File : le prénom en rose, comme sur la TV ; mes chansons sur un fond qui va d'un bord à l'autre */
+  #queue li.item { background: none; border-radius: 0; margin: 0 -16px; padding: 11px 16px; border-bottom: 1px solid #ffffff14; }
+  #queue li.me { background: #ff4f8b1c; }
+  #queue .s { display: flex; gap: 8px; font-size: 14px; }
+  #queue .s b { color: var(--accent); flex: none; }
+  #queue .st { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  #queue .st.ready { color: var(--ok); } #queue .st.error { color: var(--err); }
+  #queue .t { -webkit-line-clamp: 1; font-weight: 500; }
+  #queue .me .t { font-weight: 700; }
+  .round { width: 44px; height: 44px; padding: 0; border-radius: 50%; flex: none; display: grid; place-items: center;
+    background: var(--panel2); color: var(--text); }
+  .round svg { width: 22px; height: 22px; fill: currentColor; }
+  /* Barre du bas */
+  .dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 3; max-height: 80vh; overflow-y: auto;
+    padding: 12px max(16px, calc(50vw - 304px)) calc(12px + env(safe-area-inset-bottom)); background: #34203f;
+    border-radius: 18px 18px 0 0; box-shadow: 0 -8px 24px #0009; }
+  .dock button { background: #ffffff1a; }
+  .playing { display: flex; gap: 10px; align-items: center; }
+  .playing .what { flex: 1; min-width: 0; }
+  .playing .by { color: var(--accent); font-weight: 700; font-size: 15px; }
+  .playing .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dock:not(.open):not(.idle) #settings, .dock.idle #skip { display: none; }
+  .set { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+  .dock.idle .set { margin-top: 0; }
+  .set span { flex: 1; min-width: 0; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .set button { min-width: 50px; height: 44px; padding: 0 12px; }
+  .dock .note { color: #f5c6dc; font-size: 13px; margin-top: 6px; }
+  #skip { width: 100%; height: 44px; padding: 0; margin-top: 14px; }
+  #skip.sure { background: var(--accent); }
 </style>
 </head>
 <body>
 <header>
   <div class="dot" id="dot"></div>
-  <h1>Karao<span>ké</span></h1>
+  <h1>Karaoké</h1>
   <button class="ghost small" id="whoami" type="button" title="Changer de nom"></button>
-  <div class="code" id="code"></div>
 </header>
 <main>
   <div class="banner" id="banner">Connexion…</div>
   <div class="banner err" id="noScreen" hidden>Aucun écran n'est ouvert : les chansons attendent. Ouvre l'appli Karaoké sur la TV, ou l'écran du PC.</div>
   <div id="notices"></div>
 
-  <section class="mine" id="mine" hidden>
-    <h2>Mes chansons</h2>
-    <div id="mineList"></div>
-  </section>
-  <div class="hint" id="line" hidden></div>
-
-  <section class="now" id="now" hidden>
-    <small>En cours</small>
-    <div class="title" id="nowTitle"></div>
-    <div class="by" id="nowBy"></div>
-    <div class="actions">
-      <button class="ghost small" id="skip" type="button">Passer ⏭</button>
-      <button class="ghost small" id="ctlPause" type="button" hidden>⏯ Pause</button>
-    </div>
-    <div class="actions" id="ctlVoice" hidden>
-      <span class="lbl">Voix d'origine</span>
-      <button class="ghost small" id="voiceDown" type="button" title="Moins de voix d'origine">− moins</button>
-      <button class="ghost small" id="voiceUp" type="button" title="Plus de voix d'origine">＋ plus</button>
-    </div>
-    <div class="actions" id="ctlLyr" hidden>
-      <span class="lbl">Paroles</span>
-      <button class="ghost small" id="lyrEarly" type="button" title="Les paroles s'affichent trop tard">◀ plus tôt</button>
-      <button class="ghost small" id="lyrLate" type="button" title="Les paroles s'affichent trop tôt">plus tard ▶</button>
-    </div>
-    <div class="note" id="ctlTv" hidden>Sur la TV, changer la voix coupe le son quelques secondes.</div>
-  </section>
-
-  <section class="amp" id="amp" hidden>
-    <div class="info"><div class="name" id="ampName"></div><div class="bar"><div id="ampFill"></div></div></div>
-    <button class="ghost" id="ampMute" type="button" title="Couper ou remettre le son">🔇</button>
-    <button class="ghost" id="ampDown" type="button" title="Moins fort">−</button>
-    <button class="ghost" id="ampUp" type="button" title="Plus fort">＋</button>
-  </section>
-
   <form id="searchForm" autocomplete="off">
-    <input type="search" id="q" placeholder="Chanson, artiste… ou lien d'une vidéo" enterkeyhint="search">
+    <input type="search" id="q" placeholder="Chanson, artiste ou lien" enterkeyhint="search">
     <button type="submit" id="searchBtn">Chercher</button>
   </form>
   <ul id="suggest" hidden></ul>
-  <div class="hint">Une vidéo « караоке » ou « минус » passe telle quelle. Pour un clip original, la voix est retirée et les paroles s'affichent avec la phonétique. Un lien YouTube, Rutube, VK, Dzen ou OK.ru collé dans la recherche donne cette vidéo.</div>
-  <label class="toggle"><input type="checkbox" id="keepVoice"> Garder la voix d'origine (pas de traitement)</label>
-  <div class="toggle" id="forRow" title="Le prénom affiché sur la TV quand ce sera le tour de la chanson" hidden>
-    <label for="forSel">🎤 Pour</label>
-    <select id="forSel"></select>
-    <input type="text" id="forInput" maxlength="24" placeholder="Prénom de qui chantera" autocomplete="off" enterkeyhint="done" hidden>
-    <button class="small" id="forOk" type="button" hidden>OK</button>
+  <div class="opts">
+    <div class="toggle" id="forRow" title="Le prénom affiché sur la TV quand ce sera le tour de la chanson" hidden>
+      <label for="forSel">Pour</label>
+      <select id="forSel"></select>
+      <input type="text" id="forInput" maxlength="24" placeholder="Prénom de qui chantera" autocomplete="off" enterkeyhint="done" hidden>
+      <button class="small" id="forOk" type="button" hidden>OK</button>
+    </div>
+    <label class="chip" title="La voix n'est pas retirée : la chanson passe telle quelle"><input type="checkbox" id="keepVoice"><span>Garder la voix</span></label>
   </div>
   <ul id="results"></ul>
   <button class="ghost" id="catBtn" type="button" hidden></button>
@@ -187,9 +166,28 @@
     <ul id="catList"></ul>
   </section>
 
-  <h2>File d'attente</h2>
+  <h2>À suivre</h2>
   <ul id="queue"><li class="empty">Personne pour l'instant. Lance-toi !</li></ul>
 </main>
+
+<!-- Barre du bas : ce qui joue. Fermée, elle tient sur une ligne (pause, réglages) et laisse la page à la recherche ;
+     sans chanson, il n'en reste que le volume de l'ampli, s'il y en a un. -->
+<div class="dock" id="dock" hidden>
+  <section id="now" hidden>
+    <div class="playing">
+      <div class="what"><div class="by" id="nowBy"></div><div class="title" id="nowTitle"></div></div>
+      <button class="round" id="ctlPause" type="button" aria-label="Pause ou reprise" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg></button>
+      <button class="round" id="more" type="button" aria-label="Réglages de la chanson" aria-expanded="false" aria-controls="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9v2H4zM17 7h3v2h-3zM13 5h3v6h-3zM4 15h3v2H4zM11 15h9v2h-9zM7 13h3v6H7z"/></svg></button>
+    </div>
+  </section>
+  <div id="settings">
+    <div class="set" id="ctlVoice" hidden><span>Voix d'origine</span><button id="voiceDown" type="button">Moins</button><button id="voiceUp" type="button">Plus</button></div>
+    <div class="note" id="ctlTv" hidden>Sur la TV, changer la voix coupe le son quelques secondes.</div>
+    <div class="set" id="ctlLyr" hidden><span>Paroles</span><button id="lyrEarly" type="button">Plus tôt</button><button id="lyrLate" type="button">Plus tard</button></div>
+    <div class="set" id="amp" hidden><span id="ampName"></span><button id="ampMute" type="button">Muet</button><button id="ampDown" type="button" aria-label="Moins fort">−</button><button id="ampUp" type="button" aria-label="Plus fort">+</button></div>
+    <button id="skip" type="button">Passer cette chanson</button>
+  </div>
+</div>
 
 <dialog id="nameDlg">
   <form method="dialog" id="nameForm">
@@ -214,11 +212,24 @@ if (!Element.prototype.replaceChildren) {  // Safari < 14
   const code = location.pathname.replace(/^\/+|\/+$/g, "").toUpperCase();
   const $ = (id) => document.getElementById(id);
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-  $("code").textContent = code;
   const MAX_DURATION = 12 * 60;  // même limite que l'appli sur le PC
   const SOURCES = { rutube: "Rutube", vk: "VK", dzen: "Dzen", ok: "OK.ru" };  // d'où vient une vidéo qui n'est pas de YouTube
   // Un lien collé dans la recherche : l'appli donne alors cette vidéo-là au lieu de chercher (mêmes sites qu'elle).
   const isLink = (s) => /https?:\/\/[^\s<>"']|(?:^|[^\w.@\/-])(?:[\w-]+\.)*(?:youtube\.com|youtu\.be|youtube-nocookie\.com|rutube\.ru|vk\.com|vk\.ru|vkvideo\.ru|dzen\.ru|zen\.yandex\.ru|ok\.ru|odnoklassniki\.ru)\//i.test(s);
+
+  // Titre d'une vidéo sans ses mentions d'éditeur : « (Clip officiel HD) », « [Official Video] », « | Премьера клипа ».
+  // Une mention n'est retirée que si elle ne contient que cela : « (Live 2019) », « (караоке) » ou « (Remix) »
+  // disent quelle version c'est et restent. Même fonction dans remote.html et tv.html.
+  const MENTION = /^(?:official|officiel(?:le)?|music|audio|video|vidéo|clip|lyrics?|paroles|hd|hq|uhd|4k|720p|1080p|remaster(?:ed|isé)?|visualizer|премьера|клип[а-яё]*|видео(?:клип)?|официальн[а-яё]*|аудио|текст|(?:19|20)\d\d)$/i;
+  function mentions(s) {  // nombre de mots, si tous sont des mentions (une année seule n'en est pas une) ; sinon 0
+    const w = s.split(/[\s,.:;|\/+&-]+/).filter(Boolean);
+    return w.every((x) => MENTION.test(x)) && w.some((x) => !/^\d+$/.test(x)) ? w.length : 0;
+  }
+  function shortTitle(title) {
+    let s = (title || "").replace(/\s*[(\[【]([^()\[\]【】]*)[)\]】]/g, (all, inside) => (mentions(inside) ? "" : all));
+    for (let m; (m = /^(.*\S)\s*(?:\s[-–—]\s|\|)\s*([^|]*)$/.exec(s)) && mentions(m[2]) > 1;) s = m[1];
+    return s.replace(/\s+(?:HD|HQ|4K)\s*$/, "").trim() || title || "";
+  }
 
   let uid = localStorage.getItem("karaoke.uid");
   if (!uid) { uid = crypto.getRandomValues(new Uint32Array(2)).join("-"); localStorage.setItem("karaoke.uid", uid); }
@@ -357,7 +368,12 @@ if (!Element.prototype.replaceChildren) {  // Safari < 14
   function renderState(s) {
     const now = s.now;
     $("now").hidden = !now;
-    if (now) { $("nowTitle").textContent = now.title || ""; $("nowBy").textContent = now.by ? "🎤 " + now.by : ""; }
+    if (now) {
+      $("nowTitle").textContent = shortTitle(now.title);
+      // Une chanson de ce téléphone : à la personne qui le tient, ou à celle pour qui elle l'a ajoutée (« Pour »).
+      $("nowBy").textContent = now.uid !== uid ? now.by || "" : now.by && now.by !== name ? `C'est le tour de ${now.by} !` : "C'est ton tour !";
+    }
+    if ((now ? now.qid : null) !== nowQid) { nowQid = now ? now.qid : null; disarmSkip(); if (!now) openDock(false); }
     // Réglages de la chanson en cours, quand l'écran qui joue les prend (`ctl`) ; la voix ne se règle que pour
     // une chanson dont la voix a été retirée.
     const canCtl = !!(now && s.ctl);
@@ -379,74 +395,65 @@ if (!Element.prototype.replaceChildren) {  // Safari < 14
     }
     markCatalog();
     renderAmp(s.amp);
-    renderMine(s);
-    const q = $("queue"); q.replaceChildren();
+    fitDock();
+    const q = $("queue"); q.replaceChildren(); waits = [];
     const items = s.queue || [];
     if (!items.length) { q.append(el("li", "empty", "Personne pour l'instant. Lance-toi !")); return; }
     items.forEach((it, i) => {
-      const li = el("li", "item");
-      li.append(el("div", "pos", String(i + 1)));
-      const meta = el("div", "meta");
-      meta.append(el("div", "t", it.title || ""), el("div", "s", "🎤 " + (it.by || "?")));
-      li.append(meta);
-      const labels = { preparing: it.step || "préparation", ready: it.mode === "kara" ? "prête · sans voix" : "prête", error: "erreur" };
-      if (it.status) li.append(el("span", "status " + it.status, labels[it.status] || it.status));
-      if (it.uid === uid) {
-        const b = el("button", "ghost small", "Retirer"); b.type = "button";
+      const mine = it.uid === uid, li = el("li", "item" + (mine ? " me" : ""));
+      const meta = el("div", "meta"), sub = el("div", "s"), st = el("span", "st " + (it.status || ""));
+      sub.append(el("b", null, it.by || "?"), st);
+      meta.append(sub, el("div", "t", shortTitle(it.title)));
+      li.append(el("div", "pos", String(i + 1)), meta);
+      waits.push({ st, it, next: mine && i === 0, deadline: it.eta_in != null ? Date.now() + it.eta_in * 1000 : null });
+      if (mine) {
+        const b = el("button", "round", "✕"); b.type = "button"; b.title = "Retirer de la file"; b.setAttribute("aria-label", "Retirer de la file");
         b.onclick = () => send({ t: "remove", qid: it.qid });
         li.append(b);
       }
       q.append(li);
     });
+    tickWaits();
   }
 
-  // Ce qui concerne la personne qui tient le téléphone, en haut de page : où en est chacune de ses chansons.
-  function renderMine(s) {
-    const list = $("mineList"); list.replaceChildren();
-    const rows = [];
-    // Une chanson ajoutée pour quelqu'un d'autre (« Pour ») reste dans cette liste, son prénom devant le titre
-    // (derrière, il disparaissait quand le titre est coupé).
-    const forOther = (it) => it.by && it.by !== name ? it.by : "";
-    const titled = (it) => (forOther(it) ? it.by + " · " : "") + (it.title || "");
-    if (s.now && s.now.uid === uid) rows.push(["🎤", titled(s.now), forOther(s.now) ? `c'est le tour de ${s.now.by} !` : "c'est ton tour !"]);
-    const now = Date.now();
-    (s.queue || []).forEach((it, i) => {
-      if (it.uid !== uid) return;
-      const deadline = it.eta_in != null ? now + it.eta_in * 1000 : null;
-      rows.push([String(i + 1), titled(it), it, i, deadline]);
-    });
-    $("mine").hidden = !rows.length;
-    mineRows = [];
-    for (const [pos, title, it, i, deadline] of rows) {
-      const r = el("div", "row");
-      const st = el("span", "status");
-      r.append(el("span", "pos", pos), el("span", "t", title || ""), st);
-      list.append(r);
-      mineRows.push({ st, it, i, deadline });
-    }
-    $("line").textContent = s.line || "";
-    $("line").hidden = !s.line;
-    tickMine();
-  }
-  // Compte à rebours local, rafraîchi chaque seconde sans attendre un nouvel état.
-  let mineRows = [];
-  function tickMine() {
-    for (const { st, it, i, deadline } of mineRows) {
-      if (typeof it === "string") { st.textContent = it; continue; }
+
+  // Où en est chaque chanson de la file ; le compte à rebours avance chaque seconde sans attendre un nouvel état.
+  let waits = [];
+  function tickWaits() {
+    for (const { st, it, next, deadline } of waits) {
       let txt;
-      if (it.status === "ready") txt = i === 0 ? "prête, c'est la prochaine" : `prête, ${i} avant toi`;
+      if (it.status === "ready") txt = next ? "prête, c'est la prochaine" : "prête";
       else if (it.status === "error") txt = "indisponible";
       else {
         txt = it.step || "préparation";
         if (deadline) {
           const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
-          txt += left > 0 ? ` · encore ~${left >= 60 ? Math.ceil(left / 60) + " min" : left + " s"}` : " · presque fini";
+          txt += left > 0 ? `, encore ${left >= 60 ? Math.ceil(left / 60) + " min" : left + " s"}` : ", presque fini";
         }
       }
-      st.textContent = txt;
+      if (st.textContent !== txt) st.textContent = txt;
     }
   }
-  setInterval(tickMine, 1000);
+  setInterval(tickWaits, 1000);
+
+  // ---------- barre du bas ----------
+  let nowQid = null, skipTimer = null;
+  function openDock(on) { $("dock").classList.toggle("open", on); $("more").setAttribute("aria-expanded", String(on)); fitDock(); }
+  // La fin de la page et les messages passent au-dessus de la barre, quelle que soit sa hauteur.
+  function fitDock() {
+    $("dock").hidden = $("now").hidden && $("amp").hidden;
+    $("dock").classList.toggle("idle", $("now").hidden);
+    document.documentElement.style.setProperty("--dock", $("dock").offsetHeight + "px");
+  }
+  window.addEventListener("resize", fitDock);
+  $("more").addEventListener("click", () => openDock(!$("dock").classList.contains("open")));
+  // « Passer » coupe la chanson de quelqu'un : il faut un second appui, dans les 4 s et sur la même chanson.
+  function disarmSkip() { clearTimeout(skipTimer); skipTimer = null; $("skip").textContent = "Passer cette chanson"; $("skip").classList.remove("sure"); }
+  $("skip").addEventListener("click", () => {
+    if (skipTimer) { disarmSkip(); send({ t: "skip" }); return; }
+    $("skip").textContent = "Appuie encore pour passer"; $("skip").classList.add("sure");
+    skipTimer = setTimeout(disarmSkip, 4000);
+  });
 
   function renderResults(items) {
     const ul = $("results"); ul.replaceChildren();
@@ -552,13 +559,11 @@ if (!Element.prototype.replaceChildren) {  // Safari < 14
   // plafond (`max`, que les téléphones ne dépassent pas) et, s'il joue sa propre musique, le morceau.
   function renderAmp(a) {
     $("amp").hidden = !a;
+    fitDock();
     if (!a) return;
-    $("amp").classList.toggle("muted", !!a.mute);
-    $("ampName").textContent = (a.mute ? "🔇 " : "🔊 ") + (a.name || "Ampli") + " · " + (a.mute ? "muet" : "volume " + a.level)
-      + (a.song ? " · ♪ " + a.song : "");
-    $("ampFill").style.width = Math.round(100 * Math.min(1, a.level / Math.max(a.max || 100, a.level, 1))) + "%";
+    $("ampName").textContent = (a.mute ? "Son coupé" : "Volume " + a.level) + (a.song ? ", ♪ " + a.song : "");
     $("ampUp").disabled = a.level >= a.max;
-    $("ampMute").textContent = a.mute ? "🔊" : "🔇";
+    $("ampMute").textContent = a.mute ? "Rétablir" : "Muet";
   }
   let ampAt = 0;
   function ampDo(what) {
@@ -570,7 +575,6 @@ if (!Element.prototype.replaceChildren) {  // Safari < 14
   $("ampUp").addEventListener("click", () => ampDo("up"));
   $("ampDown").addEventListener("click", () => ampDo("down"));
   $("ampMute").addEventListener("click", () => ampDo("mute"));
-  $("skip").addEventListener("click", () => send({ t: "skip" }));
 
   // ---------- réglages de la chanson en cours ----------
   // Pause, niveau de la voix, décalage des paroles : l'appli les transmet à l'écran qui joue, qui les applique
@@ -634,7 +638,8 @@ if (!Element.prototype.replaceChildren) {  // Safari < 14
   function catLabel() {
     const n = readyCount;
     $("catBtn").hidden = !n;
-    $("catBtn").textContent = (catOpen ? "▾ " : "▸ ") + `🎵 ${n} chanson${n > 1 ? "s" : ""} déjà prête${n > 1 ? "s" : ""}, sans attente`;
+    $("catBtn").textContent = `${n} chanson${n > 1 ? "s" : ""} déjà prête${n > 1 ? "s" : ""}, sans attente`;
+    $("catBtn").setAttribute("aria-expanded", String(catOpen));
     if (!n && catOpen) { catOpen = false; $("cat").hidden = true; }
   }
   $("catBtn").addEventListener("click", () => {
@@ -660,7 +665,7 @@ if (!Element.prototype.replaceChildren) {  // Safari < 14
       const li = el("li", "item"), meta = el("div", "meta"), sub = el("div", "s", fmtDur(it.duration));
       const kind = it.kind === "kara" ? (it.lyrics ? "sans voix · paroles" : "sans voix") : it.kind === "asis" ? "vidéo karaoké" : "voix d'origine";
       sub.prepend(el("span", "badge" + (it.kind === "voice" ? " warn" : ""), kind), " ");
-      meta.append(el("div", "t", it.title || ""), sub);
+      meta.append(el("div", "t", shortTitle(it.title)), sub);
       const b = el("button", "small", "＋"); b.type = "button"; b.title = "Ajouter à la file";
       b.onclick = () => {
         // un clip resté avec sa voix d'origine est proposé tel quel : la retirer demanderait plusieurs minutes

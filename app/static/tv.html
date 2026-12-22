@@ -21,22 +21,28 @@
   #idle { background: radial-gradient(70vh 60vh at 24% 16%, #45215c 0%, #45215c00 72%),
       radial-gradient(80vh 55vh at 88% 96%, #4a1736 0%, #4a173600 70%), var(--bg);
     padding: 6vh 6vw; gap: 6vw; align-items: center; }
-  #idle .left { flex: 1.1; }
+  #idle .left { flex: none; width: 52vh; }
   #idle h1 { font-size: 10vh; font-weight: 700; font-stretch: var(--serre); margin: 0 0 1.6vh; line-height: 1; }
-  #idle .how { font-size: 3.4vh; color: var(--muted); margin: 0 0 4vh; max-width: 30em; }
-  #idle .url { font-size: 4.2vh; font-weight: 600; color: var(--muted); }
+  #idle .how { font-size: 3vh; color: var(--muted); margin: 0 0 4vh; }
+  #idle .url { white-space: nowrap; font-size: 4.2vh; font-weight: 600; color: var(--muted); }
   #idle .url b { color: var(--accent2); font-weight: 700; font-size: 1.5em; letter-spacing: .08em; }
   #idle .qr { display: inline-block; background: #fff; padding: 2vh; border-radius: 2.4vh; }
   #idle .qr img { display: block; width: 44vh; height: 44vh; }
-  #idle .right { flex: 1; align-self: stretch; display: flex; flex-direction: column; justify-content: center; }
-  #idle h2, .waiting h2 { font-size: 3.2vh; font-weight: 600; color: var(--muted); margin: 0 0 1.6vh; }
+  /* min-width : sans lui, un titre long élargissait la colonne au-delà du bord de l'écran */
+  #idle .right { flex: 1; min-width: 0; align-self: stretch; display: flex; flex-direction: column; justify-content: center; }
+  #idle h2 { font-size: 4vh; font-weight: 600; margin: 0 0 1vh; }
   ol.queue { list-style: none; margin: 0; padding: 0; counter-reset: q; }
-  ol.queue li { counter-increment: q; display: flex; gap: 2vh; align-items: baseline; font-size: 3.6vh; padding: 1.3vh 0;
-    border-bottom: 1px solid #ffffff1c; }
-  ol.queue li::before { content: counter(q); color: var(--accent2); font-weight: 700; width: 4vh; flex: none; }
-  ol.queue .who { color: var(--accent); font-weight: 700; flex: none; }
-  ol.queue .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-stretch: var(--serre); }
-  ol.queue .st { font-size: 2.3vh; color: var(--muted); flex: none; margin-left: auto; }
+  /* Le prénom au-dessus du titre ; celui de la prochaine chanson se lit du fond de la pièce. */
+  ol.queue li { counter-increment: q; display: flex; gap: 2vh; align-items: center; padding: 1.3vh 0; border-bottom: 1px solid #ffffff1c; }
+  ol.queue li::before { content: counter(q); color: var(--accent2); font-size: 3.6vh; font-weight: 700; width: 4vh; flex: none; }
+  ol.queue .c { flex: 1; min-width: 0; }
+  ol.queue .who, ol.queue .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-stretch: var(--serre); line-height: 1.2; }
+  ol.queue .who { font-size: 4.2vh; font-weight: 700; color: var(--accent); }
+  ol.queue .title { font-size: 3vh; }
+  ol.queue li:first-child .who { font-size: 8vh; line-height: 1.1; }
+  ol.queue li:first-child .title { font-size: 3.8vh; }
+  ol.queue .st { font-size: 2.5vh; color: var(--muted); flex: none; max-width: 40%; text-align: right; }
+  .rest { font-size: 2.8vh; color: var(--muted); margin-top: 1.4vh; }
   .empty { font-size: 3.6vh; color: var(--muted); }
 
   /* Lecture */
@@ -80,8 +86,8 @@
     background: linear-gradient(to top, #000d 0%, #000a 45%, #0000 100%); }
   #play:has(#sheet.on) .veil { display: block; }
   .sheet-in { position: absolute; left: 8vw; right: 8vw; top: 0; will-change: transform; }
-  .s-line { padding: 1.1vh 0; opacity: .66; transform-origin: 50% 50%; transition: opacity .4s, transform .4s; }
-  .s-line.past { opacity: .3; }
+  .s-line { padding: 1.1vh 0; opacity: .82; transform-origin: 50% 50%; transition: opacity .4s, transform .4s; }
+  .s-line.past { opacity: .35; }
   .s-line.near { opacity: .85; }
   .s-line.cur { opacity: 1; transform: scale(1.06); }
   .sheet.sweep .s-line.cur { transform: scale(1.14); }
@@ -137,15 +143,11 @@
     filter: blur(5vh) brightness(.42) saturate(1.25); }
   #interlude .lead { font-size: 4.4vh; color: var(--muted); text-shadow: var(--ombre); }
   #interlude .who { font-size: 17vh; font-weight: 700; font-stretch: var(--serre); color: var(--accent); line-height: 1.05;
-    text-shadow: 0 .6vh 3vh #000a; max-width: 84vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    text-shadow: 0 .6vh 3vh #000a; max-width: 84vw; padding: 0 .25em .12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #interlude .title { font-size: 5.2vh; margin-top: 2vh; text-shadow: var(--ombre); }
-  #interlude .count { font-size: 3.8vh; margin-top: 5vh; color: var(--accent2); text-shadow: var(--ombre); }
+  #interlude .count { font-size: 5.2vh; font-weight: 700; margin-top: 4.4vh; color: var(--accent2); text-shadow: var(--ombre); }
   #interlude .il-next { position: absolute; left: 6vw; right: 6vw; bottom: 5vh; font-size: 2.8vh; color: var(--muted);
     text-shadow: var(--ombre); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-
-  /* Attente de téléchargement */
-  .waiting { position: fixed; left: 0; right: 0; bottom: 6vh; text-align: center; font-size: 3vh; color: var(--accent2); display: none; }
-  .waiting.on { display: block; }
 
   #toast { position: fixed; left: 50%; top: 4vh; transform: translateX(-50%); background: #000c; padding: 1.4vh 3vh;
     border-radius: 99vh; font-size: 3vh; opacity: 0; transition: opacity .3s; }
@@ -154,6 +156,7 @@
   #status { position: fixed; right: 2vh; top: 15.5vh; max-width: 40vw; font-size: 2.2vh; padding: .8vh 1.4vh;
     border-radius: 1vh; background: #4a1f2bee; color: #ffd0d0; display: none; }
   #status.on { display: block; }
+  #idle.on ~ #status { top: auto; bottom: 2vh; }   /* à l'accueil, le haut de l'écran est pris par la file */
   /* Écran en veille : un autre écran a la main (l'appli de la TV, le plus souvent) et joue la chanson */
   #veille { position: fixed; left: 50%; top: 3vh; transform: translateX(-50%); max-width: 92vw; text-align: center;
     font-size: 2.8vh; padding: 1.2vh 3vh; border-radius: 99vh; background: #000c; color: var(--accent2); display: none; }
@@ -172,8 +175,9 @@
     <p class="url" style="margin-top:3vh"><span id="host"></span>/<b id="codeBig"></b></p>
   </div>
   <div class="right">
-    <h2>File d'attente</h2>
+    <h2>À suivre</h2>
     <ol class="queue" id="idleQueue"></ol>
+    <div class="rest" id="idleRest"></div>
     <div class="empty" id="idleEmpty">Personne pour l'instant. Lance-toi !</div>
   </div>
 </section>
@@ -213,7 +217,6 @@
 </section>
 
 <div id="prog"><div id="progIn"></div></div>
-<div class="waiting" id="waiting"></div>
 <div id="status"></div>
 <div id="veille"></div>
 <div id="toast"></div>
@@ -270,16 +273,36 @@
   }
   function setStatus(t) { $("status").textContent = t; $("status").classList.toggle("on", !!t); }
 
-  function renderQueue(ol, empty, items) {
+
+  // Titre d'une vidéo sans ses mentions d'éditeur : « (Clip officiel HD) », « [Official Video] », « | Премьера клипа ».
+  // Une mention n'est retirée que si elle ne contient que cela : « (Live 2019) », « (караоке) » ou « (Remix) »
+  // disent quelle version c'est et restent. Même fonction dans remote.html et tv.html.
+  const MENTION = /^(?:official|officiel(?:le)?|music|audio|video|vidéo|clip|lyrics?|paroles|hd|hq|uhd|4k|720p|1080p|remaster(?:ed|isé)?|visualizer|премьера|клип[а-яё]*|видео(?:клип)?|официальн[а-яё]*|аудио|текст|(?:19|20)\d\d)$/i;
+  function mentions(s) {  // nombre de mots, si tous sont des mentions (une année seule n'en est pas une) ; sinon 0
+    const w = s.split(/[\s,.:;|\/+&-]+/).filter(Boolean);
+    return w.every((x) => MENTION.test(x)) && w.some((x) => !/^\d+$/.test(x)) ? w.length : 0;
+  }
+  function shortTitle(title) {
+    let s = (title || "").replace(/\s*[(\[【]([^()\[\]【】]*)[)\]】]/g, (all, inside) => (mentions(inside) ? "" : all));
+    for (let m; (m = /^(.*\S)\s*(?:\s[-–—]\s|\|)\s*([^|]*)$/.exec(s)) && mentions(m[2]) > 1;) s = m[1];
+    return s.replace(/\s+(?:HD|HQ|4K)\s*$/, "").trim() || title || "";
+  }
+
+  // Six chansons au plus : c'est ce que la hauteur de l'écran contient ; les autres sont comptées dessous.
+  function renderQueue(items) {
+    const ol = $("idleQueue"), SHOWN = 6;
     ol.replaceChildren();
-    for (const it of items.slice(0, 8)) {
-      const li = el("li");
-      li.append(el("span", "who", it.by || "?"), el("span", "title", it.title || ""));
-      if (it.status === "preparing") li.append(el("span", "st", (it.step || "préparation") + "…"));
-      if (it.status === "error") li.append(el("span", "st", "indisponible"));
+    for (const it of items.slice(0, SHOWN)) {
+      const li = el("li"), c = el("div", "c");
+      c.append(el("div", "who", it.by || "?"), el("div", "title", shortTitle(it.title)));
+      li.append(c);
+      if (it.status === "preparing") li.append(el("div", "st", (it.step || "préparation") + (it.eta_in > 50 ? `, ~${Math.max(1, Math.round(it.eta_in / 60))}\u00a0min` : "…")));
+      if (it.status === "error") li.append(el("div", "st", "indisponible"));
       ol.append(li);
     }
-    if (empty) empty.style.display = items.length ? "none" : "block";
+    const more = items.length - SHOWN;
+    $("idleRest").textContent = more > 0 ? `et ${more} autre${more > 1 ? "s" : ""}` : "";
+    $("idleEmpty").style.display = items.length ? "none" : "block";
   }
 
   function onState(s) {
@@ -295,15 +318,10 @@
     setVeille(s.standby);
     const u = new URL(s.url);
     $("host").textContent = u.host; $("codeBig").textContent = $("codeSmall").textContent = $("codeListen").textContent = s.room;
-    renderQueue($("idleQueue"), $("idleEmpty"), s.queue);
+    renderQueue(s.queue);
     if (!s.relay) setStatus("Relais injoignable : les téléphones ne peuvent pas ajouter de chansons pour l'instant.");
     else if ($("status").textContent.startsWith("Relais")) setStatus("");
 
-    // Ligne d'état de l'appli (« En préparation : … », « Ensuite : … ») : en bas de l'accueil, et pendant
-    // la chanson dans le bandeau de gauche.
-    const w = $("waiting");
-    w.textContent = s.line || "";
-    w.classList.toggle("on", !s.now && !!s.line);
     updateNextUp();
 
     const qid = s.now ? s.now.qid : null;
@@ -325,7 +343,7 @@
   function startInterlude(now) {
     show("interlude");
     $("ilWho").textContent = now.by || "";
-    $("ilTitle").textContent = now.title || "";
+    $("ilTitle").textContent = shortTitle(now.title);
     // l'image du clip (quand l'appli en a une) derrière le prénom ; l'adresse vient de l'appli, sur ce poste
     $("ilBg").style.backgroundImage = now.poster ? `url("${encodeURI(now.poster)}")` : "";
     const found = now.lyrics && now.lyrics.found;
@@ -350,7 +368,7 @@
   function play(now) {
     show("play");
     $("billWho").textContent = now.by || "";
-    $("billTitle").textContent = now.title || "";
+    $("billTitle").textContent = shortTitle(now.title);
     setupLyrics(now);
     setupVoice(now);
     endedQid = null;
@@ -855,7 +873,7 @@
   // même ligne reste au bas de l'écran « C'est au tour de… », où elle annonce la suite.
   let nuText = "", nuUntil = 0;
   function updateNextUp() {
-    const line = (state && state.line) || "";
+    const line = shortTitle(state && state.line);
     if (line !== nuText) { nuText = line; nuUntil = performance.now() + 8000; }
     $("nextup").textContent = $("ilNext").textContent = line;
   }

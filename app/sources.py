@@ -1,4 +1,4 @@
-"""Où l'appli trouve les vidéos : YouTube et Rutube.
+"""Où l'appli trouve les vidéos : YouTube et Rutube par la recherche ; VK, Dzen et OK.ru en plus par un lien collé.
 
 YouTube refuse par périodes les téléchargements de la connexion de la maison (« Sign in to confirm you're
 not a bot »), et la sortie par le VPS est refusée de la même façon. Pour que la soirée n'en dépende pas :
@@ -20,6 +20,10 @@ not a bot »), et la sortie par le VPS est refusée de la même façon. Pour que
 Les vidéos Rutube reçoivent un identifiant local de 11 caractères (« RU » + 9 chiffres hexadécimaux),
 de la même forme qu'un identifiant YouTube : le cache, l'appli et l'écran de la TV n'y voient aucune
 différence. La correspondance est gardée dans cache/sources.json.
+
+Un lien collé à la place d'une recherche donne la vidéo de ce lien (`link_target`, `link_item`, plus bas) :
+celles de VK, Dzen et OK.ru reçoivent de même un identifiant local (« VK », « DZ », « OK » + 9 chiffres
+hexadécimaux).
 """
 
 import hashlib
@@ -34,6 +38,7 @@ import tempfile
 import threading
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -63,6 +68,24 @@ YT_FORMAT = ("bv*[height<=720][vcodec^=avc1]+ba[acodec^=mp4a]/b[vcodec^=avc1][ac
 RUTUBE_FORMAT = "b[height<=720]/b"  # Rutube : flux HLS image + son ensemble, en H.264/AAC
 VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 RUTUBE_REF = re.compile(r"^[0-9a-f]{32}$")
+# Sites dont une vidéo ne vient que par un lien collé (voir « lien collé » plus bas) — source : (préfixe de son
+# identifiant local, nom de l'extracteur de yt-dlp, forme exacte de l'adresse que l'appli garde).
+LINK_SITES = {
+    "vk": ("VK", "vk", re.compile(r"^https://vkvideo\.ru/video-?\d{1,15}_\d{1,15}(\?list=([\da-f]{1,64}|ln-[\da-zA-Z]{1,64}))?$")),
+    "dzen": ("DZ", r"dzen\.ru", re.compile(r"^https://dzen\.ru/video/watch/[0-9a-f]{24}$")),
+    "ok": ("OK", "odnoklassniki", re.compile(r"^https://ok\.ru/video/\d{5,20}(-\d{1,3})?$")),
+}
+# Image et son ensemble jusqu'à 720p, sinon séparés, sinon ce qu'il y a : ensure_tv_video met ensuite au format TV.
+# Le flux HLS d'abord quand le site en a un : VK bride chaque connexion à ~2 Mbit/s, et son fichier d'un seul
+# tenant (« url720 », que yt-dlp préfère de lui-même) arrive moins vite que la vidéo ne se joue. Mesuré le
+# 2026-12-22 sur une vidéo de 154 s (40 Mo) : 175 s d'un seul tenant ; par le flux HLS, 54 s à 4 morceaux à la
+# fois, 34 s à 8, 20 s à 16 — même image, même son (H.264 1280x720, AAC). Dzen et OK.ru donnaient déjà leur flux
+# HLS. Pas de tri par définition (format_sort) à la place de ce premier choix : VK annonce pour ses fichiers d'un
+# seul tenant une hauteur de convention (720 pour une image de 1280x640), qui les ferait passer devant le flux HLS
+# de la même image.
+LINK_FORMAT = "b[height<=720][protocol^=m3u8]/b[height<=720]/bv*[height<=720]+ba/b"
+LINK_PARALLEL = 8         # morceaux d'un flux HLS téléchargés à la fois
+LINK_RETRY = (2.0, 5.0)   # pauses avant de redemander une vidéo que son site vient de refuser (voir _again)
 MAX_DURATION = 12 * 60
 BLOCK_MEMORY = 20 * 60  # un refus de YouTube est tenu pour encore vrai 20 min, sauf preuve du contraire :
 RETRY_EVERY = 3 * 60    # - une chanson demandée entre-temps ne donne lieu à un vrai essai que toutes les 3 min ;
@@ -76,12 +99,17 @@ class YoutubeBlocked(Exception):
 
 
 def too_long(info, *, incomplete=False):
+    """Ce que yt-dlp ne doit pas télécharger : une vidéo de plus de 12 min, et un direct (il ne finirait pas ;
+    la recherche n'en propose pas, mais un lien collé peut y mener)."""
+    if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):
+        return "en direct"
     d = info.get("duration")
     return "trop longue" if d and d > MAX_DURATION else None
 
 
 # ---------- origine des vidéos ----------
-_lock = threading.Lock()
+_lock = threading.Lock()        # la table en mémoire
+_file_lock = threading.Lock()   # son fichier : une écriture à la fois
 _sources: dict | None = None
 
 
@@ -95,20 +123,42 @@ def _known() -> dict:
     return _sources
 
 
-def _remember(pairs: list[tuple[str, str]]) -> None:
-    """Retient (identifiant local, référence Rutube) pour pouvoir télécharger après un redémarrage."""
+def _keep(new: dict[str, dict]) -> None:
+    """Retient l'origine de vidéos (identifiant local -> origine), pour pouvoir les télécharger après un
+    redémarrage. Un identifiant déjà connu garde l'origine qu'il a. Si le fichier ne peut pas être écrit, les
+    origines restent en mémoire et partiront avec l'écriture suivante : une recherche n'échoue pas pour cela."""
     with _lock:
         known = _known()
-        new = [(vid, ref) for vid, ref in pairs if vid not in known]
+        new = {vid: entry for vid, entry in new.items() if vid not in known}
         if not new:
             return
-        for vid, ref in new:
-            known[vid] = {"src": "rutube", "ref": ref}
+        known.update(new)
         for vid in list(known)[:-3000]:  # les plus anciennes d'abord ; une vidéo en cache n'en a plus besoin
             del known[vid]
+    with _file_lock:   # hors de `_lock` : origin(), appelée de partout, n'attend jamais le disque
+        with _lock:
+            data = json.dumps(_known())   # l'état du moment : deux écritures qui se suivent ne se croisent pas
         tmp = SOURCES.with_suffix(".tmp")
-        tmp.write_text(json.dumps(known), encoding="utf-8")
-        tmp.replace(SOURCES)
+        try:
+            tmp.write_text(data, encoding="utf-8")
+            for wait in (0.05, 0.1, 0.2, 0.4, None):
+                try:
+                    tmp.replace(SOURCES)
+                    break
+                except PermissionError:
+                    # Windows refuse le remplacement tant qu'un autre processus tient le fichier d'arrivée ouvert :
+                    # l'antivirus, qui lit un fichier écrit à l'instant (vu le 2026-12-22 : troisième écriture en
+                    # quelques millisecondes refusée). Cela dure quelques dizaines de millisecondes.
+                    if wait is None:
+                        raise
+                    time.sleep(wait)
+        except OSError as e:
+            log.warning("origines des vidéos non enregistrées (elles le seront à la prochaine écriture) : %s", e)
+
+
+def _remember(pairs: list[tuple[str, str]]) -> None:
+    """Retient (identifiant local, référence Rutube) des vidéos de Rutube."""
+    _keep({vid: {"src": "rutube", "ref": ref} for vid, ref in pairs})
 
 
 def origin(vid: str) -> tuple[str, str]:
@@ -117,6 +167,8 @@ def origin(vid: str) -> tuple[str, str]:
         s = _known().get(vid)
     if s and s.get("src") == "rutube" and RUTUBE_REF.match(s.get("ref") or ""):
         return "rutube", f"https://rutube.ru/video/{s['ref']}/"
+    if s and s.get("src") in LINK_SITES and LINK_SITES[s["src"]][2].match(s.get("url") or ""):
+        return s["src"], s["url"]   # venue par un lien collé : l'adresse gardée a la forme attendue, rien d'autre
     return "youtube", f"https://www.youtube.com/watch?v={vid}"
 
 
@@ -646,6 +698,28 @@ def _download(url: str, vid: str, fmt: str, **extra) -> dict:
         return ydl.extract_info(url, download=True)
 
 
+def _again(ref: str, pauses: tuple[float, ...], ask):
+    """Ce que rend `ask()` — une demande au site d'un lien collé —, refaite après chacune des `pauses` tant qu'elle
+    échoue ; le dernier échec remonte tel quel. OK.ru répond par moments autre chose que la page de la vidéo, et
+    la même demande passe l'instant d'après. Mesuré le 2026-12-22 : un 404 au téléchargement d'une vidéo dont la
+    fiche avait été lue une minute et demie plus tôt ; puis, sur 28 demandes de la page de deux vidéos, espacées
+    de 3 s, une page d'attente de 740 octets (sa connexion anonyme, que l'appli ne suit pas) à la place de l'une
+    d'elles. Le 2026-12-21 : deux refus de suite avant un téléchargement réussi. Rien de tel vu ce jour-là chez
+    VK (une cinquantaine de demandes) ni chez Dzen (une dizaine).
+
+    Le prix : une vidéo vraiment retirée coûte autant de demandes qu'il y a d'essais avant d'être dite refusée.
+    Une page qui renvoie vers un autre site (« No suitable extractor ») n'est pas redemandée : c'est une réponse,
+    pas un refus."""
+    for pause in (*pauses, None):
+        try:
+            return ask()
+        except Exception as e:
+            if pause is None or "No suitable extractor" in str(e):
+                raise
+            log.warning("%s : refus du site (%s), nouvelle demande dans %g s", ref, str(e)[:150], pause)
+            time.sleep(pause)
+
+
 _last_refused_try = 0.0             # dernier vrai essai refusé (téléchargement ou vérification)
 _last_refused_vid: str | None = None  # la vidéo qu'il concernait : c'est elle qu'on revérifie
 _yt_lock = threading.RLock()          # un seul échange avec YouTube à la fois (le fichier de session est partagé)
@@ -747,4 +821,233 @@ def fetch(vid: str) -> dict:
     src, url = origin(vid)
     if src == "rutube":
         return _download(url, vid, RUTUBE_FORMAT, concurrent_fragment_downloads=4)
+    if src in LINK_SITES:
+        # Vidéo venue par un lien collé : seul l'extracteur de son site sert. Une page qui renvoie vers un autre
+        # site (vidéo intégrée) échoue donc, au lieu de faire télécharger n'importe quoi par ce poste. Un refus
+        # du site est redemandé deux fois (_again) : la chanson est déjà dans la file, la perdre pour un refus
+        # d'un instant obligerait à recoller le lien.
+        return _again(url, LINK_RETRY, lambda: _download(
+            url, vid, LINK_FORMAT, concurrent_fragment_downloads=LINK_PARALLEL, allowed_extractors=[LINK_SITES[src][1]],
+            socket_timeout=20))
     return _fetch_youtube(url, vid)
+
+
+# ---------- lien collé ----------
+# Demandé le 2026-12-22 (« ajoute coller un lien ») : un lien collé dans la recherche d'un téléphone, ou dans une
+# ligne de la liste de préparation, donne cette vidéo-là, seule, au lieu d'une recherche. Pour une version précise
+# qu'on a sous les yeux, pour une vidéo non répertoriée, et surtout pour les sites où l'appli ne sait pas
+# chercher : VK, Dzen et OK.ru, que yt-dlp lit sans compte (essais du 2026-12-21 sur les vidéos de ses propres
+# jeux d'essai, sans rien télécharger : VK 3 sur 4, Dzen 2 sur 2 ; OK.ru : deux refus, puis un téléchargement en
+# 73 s ; le 2026-12-22, par le chemin de l'appli — essais/essai_lien_reel.py — : leurs fiches lues en 1 à 18 s,
+# six de leurs vidéos téléchargées et mises au format de la TV, prêtes 9 à 34 s après la demande).
+# Seuls ces trois sites, YouTube et Rutube sont pris, et l'adresse que l'appli garde est refaite à partir de
+# l'identifiant de la vidéo : un téléphone ne fait jamais chercher une adresse quelconque par ce poste. Une vidéo
+# de VK, Dzen ou OK.ru reçoit un identifiant local de 11 caractères (« VK », « DZ » ou « OK » + 9 chiffres
+# hexadécimaux tirés de son adresse), comme celles de Rutube : le cache et les écrans n'y voient aucune différence.
+class LinkRefused(Exception):
+    """Le lien collé ne mène pas à une vidéo que l'appli peut jouer. Le message est fait pour le téléphone."""
+
+
+class _Elsewhere(Exception):
+    """La page du lien ne fait qu'afficher la vidéo d'un autre site, dont l'adresse est l'argument."""
+
+
+_LINK_HOSTS = {"youtube": ("youtube.com", "youtu.be", "youtube-nocookie.com"), "rutube": ("rutube.ru",),
+               "vk": ("vk.com", "vk.ru", "vkvideo.ru"), "dzen": ("dzen.ru", "zen.yandex.ru"),
+               "ok": ("ok.ru", "odnoklassniki.ru")}
+# Une adresse complète, ou sans « https:// » quand elle commence par un des sites pris (« youtu.be/… »).
+_LINK = re.compile(r"https?://[^\s<>\"']+|(?<![\w.@/-])(?:[\w-]+\.)*(?:"
+                   + "|".join(re.escape(h) for hosts in _LINK_HOSTS.values() for h in hosts) + r")/[^\s<>\"']*", re.I)
+LINK_OTHER = "Lien non pris : seuls ceux de YouTube, Rutube, VK, Dzen et OK.ru le sont."
+LINK_NO_VIDEO = "Ce lien ne mène pas à une vidéo : colle celui de la vidéo elle-même."
+LINK_GONE = "Vidéo introuvable : retirée, privée, ou lien incomplet."
+LINK_UNFIT = "Cette vidéo ne peut pas être jouée ici : direct, vidéo payante ou réservée aux adultes."
+LINK_PRIVATE = "Vidéo privée : l'appli ne prend que les vidéos publiques."
+LINK_ELSEWHERE = "Cette page ne fait qu'afficher la vidéo d'un autre site, que l'appli ne prend pas."
+LINK_UNREAD = "Le site n'a pas donné cette vidéo : privée, retirée, ou il refuse pour l'instant."
+
+
+def link_target(q: str) -> tuple[str, str] | None:
+    """Ce que désigne un lien collé dans une recherche : ("youtube", identifiant de la vidéo), ("rutube", sa
+    référence), ("vk" | "dzen" | "ok", son adresse refaite, de la forme de LINK_SITES), ou ("", ce qu'il faut en
+    dire au téléphone) quand le lien n'est pas celui d'une vidéo de ces sites. None : `q` n'est pas un lien,
+    c'est une recherche ordinaire. Aucune requête."""
+    m = _LINK.search(q)
+    if not m:
+        return None
+    url = m.group(0).rstrip(".,;:!?)]}»…")   # la ponctuation de la phrase où le lien était pris
+    try:
+        parts = urllib.parse.urlsplit(url if re.match(r"https?://", url, re.I) else "https://" + url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return "", LINK_NO_VIDEO
+    site = next((s for s, hosts in _LINK_HOSTS.items() if any(host == h or host.endswith("." + h) for h in hosts)), None)
+    if site is None:
+        return "", LINK_OTHER
+    segs = [s for s in parts.path.split("/") if s]
+    query = urllib.parse.parse_qs(parts.query)
+
+    def one(name: str) -> str:
+        return (query.get(name) or [""])[0]
+
+    if site == "youtube":
+        if host == "youtu.be" or host.endswith(".youtu.be"):
+            vid = segs[0] if segs else ""
+        elif segs[:1] == ["watch"]:
+            vid = one("v")
+        else:
+            vid = segs[1] if len(segs) >= 2 and segs[0] in ("shorts", "embed", "live", "v") else ""
+        return ("youtube", vid) if VIDEO_ID.match(vid) else ("", LINK_NO_VIDEO)
+    if site == "rutube":
+        # /video/<réf>/, /play/embed/<réf>, /shorts/<réf>/ ; une vidéo privée porte une clé que l'appli ne garde pas
+        ref = next((s for s in segs if RUTUBE_REF.match(s)), None)
+        if ref and segs[0] == "live":
+            return "", LINK_UNFIT
+        if ref and "private" in segs:
+            return "", LINK_PRIVATE
+        return ("rutube", ref) if ref and segs[0] in ("video", "play", "embed", "shorts") else ("", LINK_NO_VIDEO)
+    if site == "vk":
+        # vkvideo.ru/video-1_2, vk.com/clip-1_2, …/playlist/-1_3/video-1_2, vk.com/videos-1?z=video-1_2%2F…,
+        # vk.com/video_ext.php?oid=-1&id=2 ; `list` : la clé d'une vidéo visible par lien seulement
+        found = re.search(r"(?:video|clip)(-?\d{1,15}_\d{1,15})", urllib.parse.unquote(parts.path + "?" + parts.query))
+        key = found.group(1) if found else ""
+        if not key and segs[-1:] == ["video_ext.php"] and re.fullmatch(r"-?\d{1,15}", one("oid")) and re.fullmatch(r"\d{1,15}", one("id")):
+            key = f"{one('oid')}_{one('id')}"
+        if not key:
+            return "", LINK_NO_VIDEO
+        access = one("list")
+        return "vk", f"https://vkvideo.ru/video{key}" + (
+            f"?list={access}" if re.fullmatch(r"[\da-f]{1,64}|ln-[\da-zA-Z]{1,64}", access) else "")
+    if site == "dzen":
+        tail = segs[1:] if segs[:1] == ["video"] else segs   # dzen.ru/video/watch/<id>, dzen.ru/watch/<id>
+        ok = len(tail) == 2 and tail[0] == "watch" and re.fullmatch(r"[0-9a-f]{24}", tail[1])
+        return ("dzen", f"https://dzen.ru/video/watch/{tail[1]}") if ok else ("", LINK_NO_VIDEO)
+    if segs[:1] == ["live"]:
+        return "", LINK_UNFIT
+    ok = len(segs) >= 2 and segs[0] in ("video", "videoembed") and re.fullmatch(r"\d{5,20}(-\d{1,3})?", segs[1])
+    return ("ok", f"https://ok.ru/video/{segs[1]}") if ok else ("", LINK_NO_VIDEO)
+
+
+def link_rest(q: str) -> str:
+    """Ce qu'on a écrit devant ou derrière le lien de `q` : « artiste - titre », quand la ligne dit aussi la
+    chanson. Rien quand il y a des mots des deux côtés du lien : ce n'est plus le nom d'une chanson."""
+    m = _LINK.search(q)
+    if not m:
+        return q.strip()
+    before, after = q[:m.start()].strip(" \t-–—:,;|("), q[m.end():].strip(" \t-–—:,;|)")
+    return "" if before and after else before or after
+
+
+def _link_json(url: str, agent: str = "Mozilla/5.0") -> tuple[int, dict]:
+    """(code HTTP, JSON) d'une adresse publique d'un site ; un refus (4xx) rend son code et {}."""
+    req = urllib.request.Request(url, headers={"User-Agent": agent})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as r:
+            data = json.load(r)
+    except urllib.error.HTTPError as e:
+        if 400 <= e.code < 500:
+            return e.code, {}
+        raise
+    return 200, data if isinstance(data, dict) else {}
+
+
+def _link_meta(site: str, ref: str, vid: str) -> dict:
+    """Titre, chaîne, durée et vignette de la vidéo d'un lien, demandés à son site ; LinkRefused si elle n'est pas
+    de celles que l'appli joue. YouTube : sa fiche publique « oEmbed » (0,2 s, sans la session de l'appli ni le
+    verrou des téléchargements ; elle ne dit pas la durée, que le téléchargement apprendra). Rutube : son API
+    publique, comme la recherche. VK, Dzen, OK.ru : yt-dlp, sans rien télécharger, limité à l'extracteur du site ;
+    un refus y est redemandé une fois (_again)."""
+    if site == "youtube":
+        code, data = _link_json("https://www.youtube.com/oembed?" + urllib.parse.urlencode(
+            {"url": f"https://www.youtube.com/watch?v={vid}", "format": "json"}), BROWSER_UA)
+        if code in (400, 404):   # mesuré le 2026-12-22 : 400 pour un identifiant qui n'existe pas
+            raise LinkRefused(LINK_GONE)
+        # tout autre refus (vidéo privée ? intégration interdite ?) : on la propose, le téléchargement tranchera
+        title, channel = data.get("title"), data.get("author_name")
+        return {"title": title.strip()[:150] if isinstance(title, str) and title.strip() else f"Vidéo YouTube {vid}",
+                "channel": channel if isinstance(channel, str) else None, "duration": None,
+                "thumb": f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg"}
+    if site == "rutube":
+        code, e = _link_json(f"https://rutube.ru/api/video/{ref}/?format=json")
+        title, dur, thumb = e.get("title"), e.get("duration"), e.get("thumbnail_url")
+        if code != 200 or e.get("is_deleted") or not isinstance(title, str) or not title.strip():
+            raise LinkRefused(LINK_GONE)
+        # comme la recherche (RUTUBE_SKIP), sauf `is_hidden` : une vidéo visible par lien seulement se colle très bien
+        if any(e.get(k) for k in RUTUBE_SKIP if k != "is_hidden"):
+            raise LinkRefused(LINK_UNFIT)
+        author = e.get("author") if isinstance(e.get("author"), dict) else {}
+        return {"title": title.strip()[:150], "channel": author.get("name"),
+                "duration": dur if isinstance(dur, (int, float)) and dur > 0 else None,
+                "thumb": thumb if isinstance(thumb, str) and thumb.startswith("https://") else None}
+    opts = {**YT_COMMON, "format": LINK_FORMAT, "logger": _Warnings(), "allowed_extractors": [LINK_SITES[site][1]],
+            "socket_timeout": 15}
+
+    def ask() -> dict:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            return ydl.extract_info(ref, download=False)
+
+    try:
+        info = _again(ref, LINK_RETRY[:1], ask)   # un refus est redemandé une fois : qui a collé le lien attend la réponse
+    except Exception as e:   # vidéo privée ou retirée, page qui renvoie vers un autre site, site qui refuse
+        other = re.search(r"No suitable extractor.*? found for URL (\S+)", str(e))
+        if other:   # seul l'extracteur du site est permis : yt-dlp s'arrête à l'adresse de la vidéo intégrée
+            raise _Elsewhere(other.group(1)) from None
+        log.warning("lien %s : %s", ref, str(e)[:200])
+        raise LinkRefused(LINK_UNREAD) from None
+    if not isinstance(info, dict) or info.get("_type", "video") != "video":
+        raise LinkRefused(LINK_NO_VIDEO)
+    if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):
+        raise LinkRefused(LINK_UNFIT)
+    title, dur, thumb = info.get("title"), info.get("duration"), info.get("thumbnail")
+    return {"title": title.strip()[:150] if isinstance(title, str) and title.strip() else f"Vidéo {site} {vid}",
+            "channel": info.get("uploader") or info.get("channel"),
+            "duration": dur if isinstance(dur, (int, float)) and dur > 0 else None,
+            "thumb": thumb if isinstance(thumb, str) and thumb.startswith("https://") and len(thumb) < 600 else None}
+
+
+def link_item(site: str, ref: str, direct_ok: bool = False, follow: bool = True) -> dict:
+    """Le résultat de recherche que vaut la vidéo d'un lien collé (`site`, `ref` : ce que rend link_target), avec
+    les mêmes champs que ceux de search_all. LinkRefused, avec ce qu'il faut en dire, quand le lien n'est pas
+    celui d'une vidéo que l'appli peut jouer. Une vidéo déjà sur le PC ne coûte aucune requête.
+
+    Une page de VK ou d'OK.ru qui ne fait qu'afficher une vidéo de YouTube, de Rutube ou d'un autre des sites
+    pris donne cette vidéo-là, prise à son site (`follow` : une seule fois, et jamais vers un autre site)."""
+    if site == "youtube" and VIDEO_ID.match(ref):
+        vid, entry = ref, None
+    elif site == "rutube" and RUTUBE_REF.match(ref):
+        vid, entry = "RU" + ref[:9], {"src": "rutube", "ref": ref}
+    elif site in LINK_SITES and LINK_SITES[site][2].match(ref):
+        vid, entry = LINK_SITES[site][0] + hashlib.sha256(ref.encode()).hexdigest()[:9], {"src": site, "url": ref}
+    else:
+        raise LinkRefused(ref if not site and ref else LINK_NO_VIDEO)
+    with _lock:
+        seen = _known().get(vid)
+    if seen is not None and seen != entry:
+        # L'identifiant est déjà celui d'une autre vidéo (une chance sur des milliards) : plutôt refuser que jouer l'autre.
+        raise LinkRefused(LINK_UNREAD)
+    cached, meta = (CACHE / f"{vid}.mp4").exists(), None
+    if cached:
+        try:
+            info = json.loads((CACHE / f"{vid}.info.json").read_text(encoding="utf-8"))
+            if isinstance(info.get("title"), str) and info["title"].strip():
+                dur = info.get("duration")
+                meta = {"title": info["title"].strip()[:150], "channel": info.get("channel"),
+                        "duration": dur if isinstance(dur, (int, float)) else None,
+                        "thumb": f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg" if site == "youtube" else None}
+        except (OSError, ValueError, AttributeError):
+            pass
+    if meta is None:
+        try:
+            meta = _link_meta(site, ref, vid)
+        except _Elsewhere as e:
+            target = link_target(str(e)) if follow else None
+            if not target or not target[0]:
+                raise LinkRefused(LINK_ELSEWHERE) from None
+            return link_item(*target, direct_ok, follow=False)
+    if entry:
+        _keep({vid: entry})
+    item = {"id": vid, "src": site, **meta, "cached": cached}
+    if site == "youtube" and not cached and youtube_blocked():   # comme search_all : lecture directe, ou injouable
+        ok = (False if player_refused(vid) else embeddable(vid)) if direct_ok and direct_available() else False
+        item["blocked" if ok is False else "direct"] = True
+    return item

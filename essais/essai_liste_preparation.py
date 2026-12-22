@@ -43,8 +43,12 @@ def note(quoi: str, vid: str) -> None:
     faits.append((quoi, vid, time.monotonic(), pressee))
 
 
+departs_yt: dict[str, float] = {}   # chanson -> l'heure de son départ à l'horloge de l'appli (Party.prep_yt_at), lue à son téléchargement
+
+
 def faux_telechargement(vid: str) -> dict:
     note("dl", vid)
+    departs_yt[vid] = party.prep_yt_at
     time.sleep(DL)
     if refus.get("dl:" + vid):
         raise refus["dl:" + vid].pop(0)
@@ -276,8 +280,15 @@ async def youtube(session) -> None:
                                           {"id": "ytbbbb00002", "title": "YouTube deux", "duration": 200},
                                           {"id": "RUeeee00007", "title": "Rutube", "duration": 200}])
     ok = await c.jusqu_a(lambda: prete("ytaaaa00001", "ytbbbb00002", "RUeeee00007"), 8)
+    # L'appli compte d'un départ à l'autre, à sa propre horloge (Party.prep_yt_at) : c'est là que les 0,9 s sont
+    # dues. Entre ce départ et l'appel du faux téléchargement passent quelques millisecondes, pas les mêmes d'une
+    # chanson à l'autre : vu d'ici, l'écart peut tomber juste sous 0,9 s sans que rien soit faux (0,898 s le
+    # 2026-12-22, poste à court de mémoire). On vérifie donc l'écart de l'appli au plus juste, et le nôtre de loin.
+    compte = departs_yt.get("ytbbbb00002", 0.0) - departs_yt.get("ytaaaa00001", 0.0)
     ecart = quand("dl", "ytbbbb00002") - quand("dl", "ytaaaa00001")
-    check(ok and ecart >= 0.9, f"deux téléchargements YouTube de la liste espacés d'au moins 0,9 s ({ecart:.2f} s)", ecart)
+    check(ok and compte >= 0.9 and ecart >= 0.6,
+          f"deux téléchargements YouTube de la liste espacés d'au moins 0,9 s ({compte:.3f} s à l'horloge de l'appli, {ecart:.3f} s vus d'ici)",
+          (compte, ecart))
     check(quand("dl", "RUeeee00007") < quand("dl", "ytbbbb00002"), "la chanson de Rutube n'attend pas : elle passe pendant ce temps")
     K.PREP_YT_GAP = 0.0
 

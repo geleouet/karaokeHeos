@@ -63,8 +63,9 @@
 </header>
 <main>
   <h2><b>1</b>La liste</h2>
-  <p class="hint">Une chanson par ligne, « artiste - titre ». Ou l'adresse d'une playlist ou d'un album publics de
-    Deezer, qui remplit la liste.</p>
+  <p class="hint">Une chanson par ligne, « artiste - titre », ou le lien d'une vidéo (YouTube, Rutube, VK, Dzen,
+    OK.ru) pour avoir cette vidéo-là ; « artiste - titre » suivi du lien : cette vidéo, et ses paroles cherchées
+    à ces noms. Ou l'adresse d'une playlist ou d'un album publics de Deezer, qui remplit la liste.</p>
   <form id="dzForm">
     <input type="text" id="dzUrl" placeholder="https://www.deezer.com/fr/playlist/…" autocomplete="off"
            aria-label="Adresse d'une playlist Deezer">
@@ -111,7 +112,7 @@
     return e;
   };
   const mmss = s => typeof s === "number" ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}` : "";
-  const SRC = {rutube: "Rutube", youtube: "YouTube"};
+  const SRC = {rutube: "Rutube", youtube: "YouTube", vk: "VK", dzen: "Dzen", ok: "OK.ru"};
   const plural = (n, one, many) => `${n} ${n > 1 ? many : one}`;
 
   async function post(path, body) {

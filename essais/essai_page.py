@@ -13,18 +13,15 @@ Une minute environ. Avec --garder, une capture de la feuille de paroles reste da
 """
 
 import asyncio
-import base64
 import json
 import math
-import os
-import shutil
-import subprocess
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # lancé avec python -I : le dossier n'y est pas
 import _commun as c
+import _navigateur as nav
 
 CLASSE = "navigateur"
 
@@ -33,21 +30,7 @@ import numpy as np  # noqa: E402
 from aiohttp import web  # noqa: E402
 
 
-def navigateur() -> Path | None:
-    voulu = os.environ.get("KARAOKE_CHROME")
-    if voulu:
-        return Path(voulu) if Path(voulu).is_file() else None
-    for chemin in ("Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe"):
-        for racine in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
-            if os.environ.get(racine) and (Path(os.environ[racine]) / chemin).is_file():
-                return Path(os.environ[racine]) / chemin
-    for nom in ("google-chrome", "chromium", "chromium-browser", "chrome"):
-        if shutil.which(nom):
-            return Path(shutil.which(nom))
-    return None
-
-
-CHROME = navigateur()
+CHROME = nav.navigateur()
 if CHROME is None:
     c.sauter("pas de Chrome sur ce poste (la variable KARAOKE_CHROME dit où il est)")
 c.exiger_ffmpeg()
@@ -146,45 +129,11 @@ SONDE = r"""
 """
 
 
-class Onglet:
-    """Un onglet de Chrome, piloté par son port de mise au point."""
-
-    def __init__(self, ws):
-        self.ws, self.n, self.erreurs = ws, 0, []
-
-    async def appel(self, methode: str, **params) -> dict:
-        self.n += 1
-        n = self.n
-        await self.ws.send_str(json.dumps({"id": n, "method": methode, "params": params}))
-        while True:
-            brut = await asyncio.wait_for(self.ws.receive(), 60)
-            if brut.type != aiohttp.WSMsgType.TEXT:
-                raise RuntimeError(f"onglet fermé ({brut.type})")
-            m = json.loads(brut.data)
-            if m.get("id") == n:
-                if "error" in m:
-                    raise RuntimeError(f"{methode} : {m['error'].get('message')}")
-                return m.get("result", {})
-            if m.get("method") == "Runtime.exceptionThrown":   # une erreur de la page elle-même
-                d = m["params"]["exceptionDetails"]
-                self.erreurs.append((d.get("exception") or {}).get("description") or d.get("text"))
-
-    async def js(self, expr: str):
-        r = await self.appel("Runtime.evaluate", expression=expr, awaitPromise=True, returnByValue=True)
-        if r.get("exceptionDetails"):
-            raise RuntimeError("JS : " + json.dumps(r["exceptionDetails"], ensure_ascii=False)[:300])
-        return r.get("result", {}).get("value")
+class Onglet(nav.Onglet):
+    """L'onglet de la page écran."""
 
     async def vu(self) -> dict:
         return json.loads(await self.js(VU))
-
-    async def touche(self, touche: str, code: str, vk: int) -> None:
-        await self.appel("Input.dispatchKeyEvent", type="keyDown", key=touche, code=code, windowsVirtualKeyCode=vk, text=touche)
-        await self.appel("Input.dispatchKeyEvent", type="keyUp", key=touche, code=code, windowsVirtualKeyCode=vk)
-
-    async def photo(self, nom: str) -> None:
-        r = await self.appel("Page.captureScreenshot", format="png")
-        (c.TRAVAIL / nom).write_bytes(base64.b64decode(r["data"]))
 
 
 class FauxAmpli:
@@ -530,44 +479,16 @@ async def essai() -> None:
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1", PORT).start()
     c.note(f"navigateur : {CHROME.name}")
-    chrome = subprocess.Popen(
-        [str(CHROME), "--headless=new", f"--remote-debugging-port={PORT_CHROME}", f"--user-data-dir={c.TRAVAIL / 'chrome'}",
-         "--mute-audio", "--autoplay-policy=no-user-gesture-required", "--no-first-run", "--no-default-browser-check",
-         "--disable-extensions", "--disable-sync", "--disable-default-apps", "--disable-background-networking",
-         "--disable-component-update", "--disable-domain-reliability", "--disable-client-side-phishing-detection",
-         "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1", "--window-size=1280,720",
-         "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
-         "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        async with aiohttp.ClientSession() as http:
-            pages = []
-            for _ in range(80):
-                try:
-                    async with http.get(f"http://127.0.0.1:{PORT_CHROME}/json") as r:
-                        pages = [p for p in await r.json(content_type=None) if p.get("type") == "page"]
-                    if pages:
-                        break
-                except aiohttp.ClientError:
-                    pass
-                await asyncio.sleep(0.25)
-            if not c.verifier(bool(pages), "le Chrome d'essai répond sur son port de mise au point"):
+        async with aiohttp.ClientSession() as http, nav.onglet(CHROME, PORT_CHROME, http, genre=Onglet) as tab:
+            if not c.verifier(tab is not None, "le Chrome d'essai répond sur son port de mise au point"):
                 return
-            async with http.ws_connect(pages[0]["webSocketDebuggerUrl"], max_msg_size=0) as ws:
-                tab = Onglet(ws)
-                await tab.appel("Runtime.enable")
-                await tab.appel("Page.enable")
-                try:
-                    await scenario(tab, http, party, connexions)
-                except Exception as e:   # page muette, onglet fermé… : un échec de l'essai, avec son bilan
-                    c.verifier(False, f"essai interrompu : {type(e).__name__} : {str(e)[:300]}")
+            try:
+                await scenario(tab, http, party, connexions)
+            except Exception as e:   # page muette, onglet fermé… : un échec de l'essai, avec son bilan
+                c.verifier(False, f"essai interrompu : {type(e).__name__} : {str(e)[:300]}")
     finally:
-        chrome.terminate()
-        try:
-            chrome.wait(8)
-        except subprocess.TimeoutExpired:
-            chrome.kill()
         await runner.cleanup()
-        await asyncio.sleep(1.0)   # le temps que Chrome rende les fichiers de son profil
 
 
 asyncio.run(essai())

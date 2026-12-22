@@ -2,7 +2,8 @@
 
 - sert l'écran TV sur http://127.0.0.1:8765/tv (Chrome en plein écran sur la TV) ;
 - se connecte au relais (https://karaoke.egaetan.me) pour recevoir les demandes des téléphones ;
-- cherche les vidéos sur YouTube et Rutube et les télécharge avec yt-dlp, dans ../cache (sources.py) ;
+- cherche les vidéos sur YouTube et Rutube et les télécharge avec yt-dlp, dans ../cache (sources.py) ; un lien
+  collé à la place d'une recherche donne la vidéo de ce lien (YouTube, Rutube, VK, Dzen, OK.ru) ;
 - quand YouTube refuse le téléchargement, fait jouer la vidéo par le lecteur YouTube intégré de l'écran
   Chrome (« lecture directe », voix d'origine) si son propriétaire l'autorise ;
 - pour un clip original (pas une vidéo karaoké) : retire la voix et cale les paroles (processing.py), et prépare
@@ -81,6 +82,7 @@ SAVED =("qid", "id", "title", "mode", "duration", "by", "uid", "status", "stage"
 PREP_SAVED = ("pid", "id", "title", "mode", "duration", "hint", "status", "step", "took")
 PREP_MAX, PREP_YT_GAP, PREP_RETRY = 200, 45.0, 180.0
 POLL = 5.0   # secondes entre deux coups d'œil d'une tâche de fond qui attend son tour (idle, refiner)
+SEARCH_MAX = 500   # caractères lus d'une recherche : 100 suffisent à des mots, un lien collé en porte bien plus
 DEMUCS_THREADS = max(2, (os.cpu_count() or 4) // 2)  # garder de la marge pour la vidéo en cours
 ROOM_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ"  # sans I ni O, trop proches de 1 et 0
 # Plusieurs écrans peuvent être branchés (appli de la TV, Chrome du PC resté ouvert) : un seul a la main, voir
@@ -235,6 +237,9 @@ class Party:
         self.refining_bg = False         # la chanson en cours d'alignement vient du cache, pas de la soirée
         self.refiner_on = False          # l'alignement mot à mot est en service (modèle installé)
         self.rescan = False              # le cache a reçu des chansons à affiner : la liste est à refaire
+        self.recheck = False             # le cache a reçu des fiches à contrôler à l'oreille : de même (hearer)
+        self.checking: str | None = None  # chanson dont la fiche est en cours de contrôle à l'oreille
+        self.to_check = 0                # fiches du cache, hors soirée, qui attendent ce contrôle (à la dernière lecture)
         # Chansons à préparer à l'avance (page /preparer), après celles de la soirée : voir prep_next.
         self.prep: list[dict] = []
         self.prep_file = CACHE / "preparation.json"
@@ -727,27 +732,41 @@ class Party:
         await self.to_phone(cid, self.phone_state())
 
     async def on_search(self, cid: str, m: dict) -> None:
-        q = text(m.get("q"), 100)
+        q = text(m.get("q"), SEARCH_MAX)
         if q:
             await self.latest(self.search_q, cid, q, self.search)
 
     async def search(self, cid: str, q: str) -> None:
-        async with self.search_lock:
-            if self.search_q.get(cid) != q:
-                return  # remplacée pendant l'attente
-            try:
-                items = await asyncio.get_running_loop().run_in_executor(None, sources.search_all, q, self.can_embed())
-            except Exception as e:  # ni YouTube ni Rutube n'ont répondu
-                log.warning("recherche « %s » : %s", q, e)
-                await self.to_phone(cid, {"t": "toast", "text": "La recherche a échoué, réessaie."})
-                items = []
+        """Les vidéos pour ce qu'un téléphone a tapé — ou la vidéo du lien qu'il a collé (sources.link_target :
+        YouTube, Rutube, VK, Dzen, OK.ru), seule. Une recherche ne lit que les 100 premiers caractères, et la
+        réponse n'en répète pas plus : la page des téléphones reconnaît ainsi la sienne."""
+        loop, link = asyncio.get_running_loop(), sources.link_target(q)
+        who = (self.people.get(cid) or {}).get("name", "?")
+        try:
+            if link is not None:   # sans attendre le tour des recherches : une requête légère, à un seul site
+                items = [await loop.run_in_executor(None, sources.link_item, *link, self.can_embed())]
+                log.info("lien collé par %s : %s (%s, %s)", who, items[0]["title"], items[0]["src"], items[0]["id"])
+            else:
+                async with self.search_lock:
+                    if self.search_q.get(cid) != q:
+                        return  # remplacée pendant l'attente
+                    items = await loop.run_in_executor(None, sources.search_all, q[:100], self.can_embed())
+        except sources.LinkRefused as e:   # la raison reste affichée sur le téléphone jusqu'à ce qu'il la ferme
+            log.info("lien collé par %s, non pris : %s", who, e)
+            await self.to_phone(cid, {"t": "notice", "level": "error", "text": str(e)})
+            items = []
+        except Exception as e:  # ni YouTube ni Rutube n'ont répondu, ou le site du lien
+            log.warning("recherche « %s » : %s", q[:100], e)
+            await self.to_phone(cid, {"t": "toast", "text": "La recherche a échoué, réessaie."})
+            items = []
         if self.search_q.get(cid) == q:
-            await self.to_phone(cid, {"t": "results", "q": q, "items": items})
+            await self.to_phone(cid, {"t": "results", "q": q[:100], "items": items})
 
     async def on_suggest(self, cid: str, m: dict) -> None:
-        """Aide à la saisie : des « artiste — titre » pour ce que le téléphone a commencé à taper."""
+        """Aide à la saisie : des « artiste — titre » pour ce que le téléphone a commencé à taper. Rien pour un
+        lien collé : ce n'est pas un titre à compléter."""
         q = text(m.get("q"), 60)
-        if len(q) >= 2:
+        if len(q) >= 2 and sources.link_target(q) is None:
             await self.latest(self.suggest_q, cid, q, self.suggest)
 
     async def suggest(self, cid: str, q: str) -> None:
@@ -1012,6 +1031,32 @@ class Party:
             return it
         return None
 
+    def prep_coming(self) -> bool:
+        """La liste de préparation a-t-elle une chanson en route, ou qui s'y mettra d'elle-même : en plein
+        retrait de sa voix, en attente de ce retrait, en téléchargement ou à son tour d'être téléchargée ? Le
+        contrôle à l'oreille des fiches du cache (hearer) lui laisse alors le serveur de calcul : un retrait de
+        voix qui le trouve pris se fait sur ce poste, en une à trois minutes au lieu de vingt secondes.
+        Non : liste finie, suspendue, ou dont tout ce qui reste attend que YouTube laisse de nouveau
+        télécharger. Comme prep_next, sans rien modifier ; appelée aussi depuis le thread d'un contrôle."""
+        items = [it for it in list(self.prep) if it.get("status") == "preparing"]
+        if any(it.get("separating") for it in items):
+            return True   # un retrait de voix en cours va au bout, liste suspendue ou non
+        if self.prep_paused or not items:
+            return False
+        now, blocked = time.monotonic(), None
+        for it in items:
+            if it.get("stage") == "separate":
+                return True
+            if now < it.get("retry_at", 0.0):
+                continue
+            if not (CACHE / f"{it['id']}.mp4").exists() and sources.origin(it["id"])[0] == "youtube":
+                if blocked is None:
+                    blocked = sources.youtube_blocked()
+                if blocked:
+                    continue
+            return True
+        return False
+
     def next_to_refine(self) -> str | None:
         """La chanson de la soirée (dans la file, ou en cours) dont les paroles attendent l'alignement mot à
         mot, ou y passent."""
@@ -1157,6 +1202,10 @@ def build_catalog() -> list[dict]:
     return out
 
 
+class Unplayable(Exception):
+    """La vidéo existe, mais l'appli ne la joue pas (trop longue, en direct). Le message est fait pour qui l'a demandée."""
+
+
 def download_video(vid: str) -> dict:
     """Met la vidéo en cache (en H.264) et renvoie ses métadonnées. La recherche et le téléchargement
     eux-mêmes sont dans sources.py (YouTube ou Rutube selon l'identifiant).
@@ -1172,6 +1221,13 @@ def download_video(vid: str) -> dict:
         return {"duration": media_duration(target)}
     info = sources.fetch(vid)
     if not target.exists():
+        # yt-dlp a écarté la vidéo (sources.too_long) : la recherche le disait d'avance, mais pas un lien collé
+        # vers YouTube, dont la durée n'est connue qu'ici.
+        seen = info if isinstance(info, dict) else {}
+        if seen.get("is_live") or seen.get("live_status") in ("is_live", "is_upcoming"):
+            raise Unplayable("C'est un direct : il ne peut pas être joué ici.")
+        if isinstance(seen.get("duration"), (int, float)) and seen["duration"] > MAX_DURATION:
+            raise Unplayable("Trop longue (12 min maximum).")
         raise RuntimeError("vidéo trop longue ou indisponible")
     ensure_tv_video(vid)
     ensure_audio_extras(vid)
@@ -1439,6 +1495,21 @@ def load_cached_kara(item: dict) -> bool:
     return False
 
 
+def download_wait(src: str, dur: float | None) -> float:
+    """Secondes annoncées pour le téléchargement d'une vidéo qui n'est pas encore sur le PC, mise au format de la
+    TV comprise. `dur` : sa durée, quand le téléphone la connaît.
+
+    Rutube : 3 à 4 s de téléchargement, jusqu'à 14 s quand il faut réencoder (mesuré le 2026-12-20 sur 14
+    chansons). YouTube : une vingtaine de secondes. VK, Dzen, OK.ru (lien collé), mesurés le 2026-12-22 par
+    essais/essai_lien_reel.py sur six vidéos, de la demande à la vidéo prête. VK bride chaque connexion, et le
+    temps y suit la durée : 22 s pour 60 s de vidéo en 720p, 34 s pour 154 s ; 22 s pour 195 s en 240p, réencodage
+    compris. Dzen : 9 s pour 243 s. OK.ru : 11 s pour 100 s, 21 s pour 132 s d'une image à réencoder. Les durées
+    annoncées sont un peu au-dessus. `dur` vient du téléphone : bornée, et ignorée si ce n'est pas un nombre."""
+    if src == "vk" and isinstance(dur, (int, float)) and dur > 0:
+        return 15 + 0.15 * min(dur, MAX_DURATION)
+    return {"rutube": 15, "youtube": 20, "dzen": 20, "ok": 25}.get(src, 45)
+
+
 async def downloader(party: Party) -> None:
     loop = asyncio.get_running_loop()
     while True:
@@ -1452,9 +1523,7 @@ async def downloader(party: Party) -> None:
         if prep and not cached and sources.origin(item["id"])[0] == "youtube":
             party.prep_yt_at = t0
         item["step"] = "vérification" if cached else "téléchargement"
-        # Rutube : 3 à 4 s de téléchargement, jusqu'à 14 s quand il faut réencoder au format de la TV
-        # (mesuré le 2026-12-20 sur 14 chansons) ; YouTube : une vingtaine de secondes.
-        item["eta"] = time.time() + (3 if cached else 15 if sources.origin(item["id"])[0] == "rutube" else 20)
+        item["eta"] = time.time() + (3 if cached else download_wait(sources.origin(item["id"])[0], item.get("duration")))
         await party.broadcast()
         try:
             info = await loop.run_in_executor(None, download_video, item["id"])
@@ -1495,6 +1564,9 @@ async def downloader(party: Party) -> None:
                 item["retry_at"] = time.monotonic() + PREP_RETRY
             else:
                 await play_direct(party, item)
+        except Unplayable as e:
+            log.warning("%s n'est pas téléchargée : %s", item["id"], e)
+            await party.drop(item, str(e))
         except Exception as e:
             log.warning("échec du téléchargement de %s : %s", item["id"], e)
             await party.drop(item, "Vidéo indisponible ou protégée : essaie une autre version.")
@@ -1593,6 +1665,7 @@ async def separator(party: Party) -> None:
         if prep:
             item["took"] = round(time.monotonic() - t0)
             party.rescan = True           # ses paroles sont à affiner mot à mot, comme celles du reste du cache
+            party.recheck = True          # et sa fiche à contrôler à l'oreille, comme celles du reste du cache
             party.save_prep()
             party.wake_downloader.set()   # la suivante de la liste peut venir
         await party.broadcast()
@@ -1684,7 +1757,8 @@ async def refiner(party: Party) -> None:
             if it and it["id"] == vid and (it.get("lyrics") or {}).get("found"):
                 it["lyrics"] = lyrics
         party.save()
-        party.wake_hearer.set()   # paroles affinées : leur fiche peut être contrôlée à l'oreille
+        party.recheck = True      # paroles affinées : leur fiche peut être contrôlée à l'oreille, qu'elle soit
+        party.wake_hearer.set()   # d'une chanson de la soirée ou du cache (hearer relit alors le cache)
         if party.now and party.now["id"] == vid:
             await party.to_tvs({"t": "lyrics", "qid": party.now["qid"], "lyrics": lyrics})
             if lyrics.get("rescue"):  # calage douteux rattrapé : les paroles viennent de sauter à l'écran
@@ -1692,6 +1766,7 @@ async def refiner(party: Party) -> None:
 
 
 HEAR_EVERY = 60.0   # secondes entre deux demandes de transcription remises à plus tard (hearer)
+CACHE_SCAN = 600.0  # secondes entre deux lectures du cache à la recherche de fiches à contrôler, une fois tout contrôlé
 
 
 def heard_note(lyrics: dict) -> str:
@@ -1711,17 +1786,41 @@ def unheard(item: dict | None) -> bool:
             and (CACHE / f"{item['id']}.kara.mp4").exists() and (CACHE / f"{item['id']}.mp4").exists())
 
 
+def checkable(vid: str, lyrics: dict | None, refiner_on: bool) -> bool:
+    """Ces paroles sont-elles une fiche qui attend le contrôle à l'oreille (processing.ear_verify) ? Il y faut
+    la voix isolée, donc le clip et sa version karaoké. L'alignement mot à mot passe d'abord, quand ce poste le
+    fait : le contrôle juge les paroles telles qu'elles s'affichent, et les deux n'écrivent pas le même fichier
+    en même temps. Des paroles transcrites à l'oreille n'ont pas de fiche à contrôler."""
+    return (isinstance(lyrics, dict) and bool(lyrics.get("found")) and bool(lyrics.get("lines"))
+            and not lyrics.get("heard") and "ear" not in lyrics and ("words" in lyrics or not refiner_on)
+            and (CACHE / f"{vid}.kara.mp4").exists() and (CACHE / f"{vid}.mp4").exists())
+
+
 def unchecked(item: dict | None, refiner_on: bool) -> bool:
     """Chanson de la soirée, prête, voix retirée, dont la fiche de paroles n'a pas encore été contrôlée à
-    l'oreille (processing.ear_verify). L'alignement mot à mot passe d'abord, quand ce poste le fait : le
-    contrôle juge les paroles telles qu'elles s'affichent, et les deux n'écrivent pas le même fichier en même
-    temps. Des paroles transcrites à l'oreille n'ont pas de fiche à contrôler."""
+    l'oreille (checkable)."""
     if not item or item.get("mode") != "kara" or item.get("status") != "ready":
         return False
-    lyrics = item.get("lyrics") or {}
-    return (bool(lyrics.get("found")) and not lyrics.get("heard") and "ear" not in lyrics
-            and ("words" in lyrics or not refiner_on)
-            and (CACHE / f"{item['id']}.kara.mp4").exists() and (CACHE / f"{item['id']}.mp4").exists())
+    return checkable(item["id"], item.get("lyrics"), refiner_on)
+
+
+def cached_sheet(vid: str, refiner_on: bool) -> dict | None:
+    """Les paroles de la chanson `vid` du cache si c'est une fiche qui attend le contrôle à l'oreille, sinon
+    None (pas de fiche, déjà contrôlée, pas encore affinée, fichier illisible ou parti)."""
+    try:
+        lyrics = json.loads((CACHE / f"{vid}.lyrics.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return lyrics if checkable(vid, lyrics, refiner_on) else None
+
+
+def unchecked_cache(refiner_on: bool, first: tuple[str, ...] = ()) -> list[str]:
+    """Les chansons du cache dont la fiche de paroles attend le contrôle à l'oreille : celles de `first`
+    d'abord, dans son ordre (la liste de préparation : c'est elle qu'on chantera bientôt), puis les autres."""
+    rank = {vid: k for k, vid in enumerate(first)}
+    out = [lyr.name[:-len(".lyrics.json")] for lyr in sorted(CACHE.glob("*.lyrics.json"))]
+    out = [vid for vid in out if VIDEO_ID.match(vid) and cached_sheet(vid, refiner_on) is not None]
+    return sorted(out, key=lambda vid: rank.get(vid, len(rank)))   # tri stable : les autres gardent leur ordre
 
 
 def ear_note(lyrics: dict) -> str | None:
@@ -1764,9 +1863,24 @@ async def hearer(party: Party) -> None:
     est en cours est abandonné dès qu'une chanson arrive (`song_coming` ; le serveur rend sa carte dans la
     seconde qui suit l'annulation, d'après la session qui le tient).
     Trois demandes restées sans réponse pour une chanson (serveur en retard, réponse fausse) : on ne lui en
-    redemande plus de la soirée."""
+    redemande plus de la soirée.
+
+    Les fiches du cache, enfin (demandé le 2026-12-22 : « contrôle le cache ») : une chanson prête qui n'est pas
+    dans la file — traitée lors d'une soirée passée, ou préparée à l'avance — est contrôlée de la même façon
+    quand rien ne presse, pour qu'elle le soit déjà le jour où on la chante : contrôlée seulement une fois dans
+    la file, elle l'était parfois pendant qu'elle jouait, et ses paroles sautaient à l'écran. Une à la fois, les
+    chansons de la liste de préparation d'abord ; les chansons de la soirée passent toujours avant (tant que
+    l'une d'elles attend une transcription, un contrôle, l'alignement mot à mot de ses paroles, se télécharge
+    ou attend le retrait de sa voix, rien ne part pour le cache), et la liste de préparation aussi tant qu'elle
+    a une chanson en route (Party.prep_coming). La question est posée deux fois, avant de lire le cache et
+    d'interroger le serveur, puis juste avant d'envoyer : une chanson a pu arriver entre les deux. Un contrôle du
+    cache en cours est abandonné dès qu'une chanson arrive, de la soirée ou de la liste. Une chanson qui entre
+    dans la file pendant son contrôle reçoit ses paroles contrôlées comme les autres. Le cache est relu quand il
+    a reçu des fiches (`recheck`), sinon toutes les CACHE_SCAN secondes une fois tout contrôlé."""
     loop = asyncio.get_running_loop()
     fails: dict[str, int] = {}   # demandes qui ont planté ou sont restées sans réponse, par chanson : trois, pas plus
+    backlog: list[str] = []      # chansons du cache dont la fiche attend le contrôle (unchecked_cache)
+    scan_at, done = 0.0, 0       # horloge monotone de la prochaine lecture du cache ; fiches du cache contrôlées
 
     def voice_wanted() -> bool:  # une chanson de la soirée attend le retrait de sa voix (ou y passe)
         return any(it.get("stage") == "separate" for it in list(party.queue))
@@ -1776,6 +1890,103 @@ async def hearer(party: Party) -> None:
         doit être libre quand elle y arrive. Un contrôle de fiche peut attendre : il ne part pas, et celui qui
         est en cours est abandonné dans la demi-seconde (il sera redemandé, sans que cela compte contre lui)."""
         return any(it.get("stage") in ("download", "separate") for it in list(party.queue))
+
+    def anyone_coming() -> bool:
+        """De même pour un contrôle du cache, qui laisse aussi la place à la liste de préparation."""
+        return song_coming() or party.prep_coming()
+
+    def evening_first() -> bool:
+        """Rien ne part pour le cache : une chanson arrive, ou une chanson de la soirée attend l'alignement mot à
+        mot de ses paroles et sera à contrôler aussitôt après. Le serveur est pour elle."""
+        return anyone_coming() or (party.refiner_on and party.next_to_refine() is not None)
+
+    def missed(vid: str, before: int) -> None:
+        """Rien n'est revenu pour cette chanson : c'est compté si la demande est partie pour rien (délai
+        dépassé, réponse fausse), pas si elle n'est pas partie (serveur repris entre-temps)."""
+        if processing.hear_missed() != before:
+            fails[vid] = fails.get(vid, 0) + 1
+            if fails[vid] >= 3:
+                log.info("écoute de %s : trois demandes restées sans réponse, on ne redemande plus", vid)
+
+    async def checked(vid: str, lyrics: dict, rev) -> None:
+        """La fiche de `vid` vient d'être contrôlée (`rev` : la version de ses paroles d'avant) : les chansons de
+        la soirée qui la portent reçoivent ses paroles, et l'écran qui la joue aussi si elles ont changé."""
+        for it in [party.now, *party.queue]:
+            if it and it["id"] == vid:
+                it["lyrics"] = lyrics
+        party.save()
+        if lyrics.get("heard"):
+            # La fiche a été remplacée par la transcription : à affiner mot à mot, même si la fiche l'avait
+            # déjà été depuis le lancement, et où que soit la chanson (file, ou cache : `rescan`).
+            party.refined.discard(vid)
+            party.rescan = True
+            party.wake_refiner.set()
+        if lyrics.get("rev") != rev and party.now and party.now["id"] == vid:
+            await party.to_tvs({"t": "lyrics", "qid": party.now["qid"], "lyrics": lyrics})
+            note = ear_note(lyrics)
+            if note:
+                await party.to_tvs({"t": "toast", "text": note})
+
+    async def from_cache() -> None:
+        """Contrôle une fiche du cache, hors soirée, si rien ne presse ; puis se réveille pour la suivante."""
+        nonlocal backlog, scan_at, done
+        if evening_first() or not await loop.run_in_executor(None, processing.can_check):
+            return
+        if party.recheck or (not backlog and time.monotonic() >= scan_at):
+            party.recheck = False
+            had = len(backlog)
+            first = tuple(it["id"] for it in list(party.prep))
+            found = await loop.run_in_executor(None, unchecked_cache, party.refiner_on, first)
+            backlog = [vid for vid in found if fails.get(vid, 0) < 3]
+            scan_at = time.monotonic() + CACHE_SCAN
+            if len(backlog) > had:
+                log.info("contrôle à l'oreille : %d fiche(s) du cache à contrôler quand rien ne presse", len(backlog))
+        evening = {it["id"] for it in [party.now, *party.queue] if it}
+        vid = sheet = None
+        for cand in list(backlog):
+            if cand in evening or party.refining == cand:
+                continue   # la soirée s'en charge, ou l'alignement mot à mot y est : plus tard
+            sheet = await loop.run_in_executor(None, cached_sheet, cand, party.refiner_on)
+            if sheet is not None:
+                vid = cand
+                break
+            backlog.remove(cand)   # réglée entre-temps : contrôlée pour une soirée, fichier parti
+        party.to_check = len(backlog)
+        if vid is None or not await loop.run_in_executor(None, processing.hear_ready):
+            return   # serveur pris ou éteint : la question est reposée à la minute suivante, rien d'envoyé
+        if evening_first() or party.refining == vid or any(it and it["id"] == vid for it in [party.now, *party.queue]):
+            # Ce qui précède a pris du temps (lecture du cache, question au serveur) : une chanson est arrivée
+            # entre-temps, ou celle-ci est entrée dans la file. Vu au banc le 2026-12-22 : sans cette seconde
+            # question, la demande partait quand même, pour être annulée dans la demi-seconde.
+            return
+        before, party.checking = processing.hear_missed(), vid
+        try:
+            lyrics = await loop.run_in_executor(
+                None, processing.ear_verify, {}, CACHE / f"{vid}.mp4", CACHE / f"{vid}.kara.mp4",
+                CACHE / f"{vid}.lyrics.json", anyone_coming)
+        except Exception:
+            fails[vid] = fails.get(vid, 0) + 1
+            log.exception("contrôle à l'oreille de %s (cache) abandonné (essai %d sur 3)", vid, fails[vid])
+            lyrics = None
+        else:
+            if lyrics is None:
+                missed(vid, before)   # serveur repris entre-temps, en retard, ou chanson arrivée : on redemandera
+        finally:
+            party.checking = None
+        backlog.remove(vid)
+        if lyrics is None:
+            if fails.get(vid, 0) < 3:
+                backlog.append(vid)   # celle qui a manqué passe après les autres ; la suite au tour suivant
+            party.to_check = len(backlog)
+            return
+        done += 1
+        party.to_check = len(backlog)
+        await checked(vid, lyrics, sheet.get("rev"))
+        if backlog:
+            party.wake_hearer.set()   # la suivante sans attendre la minute : le serveur vient de répondre
+        else:
+            log.info("contrôle à l'oreille : plus de fiche à contrôler dans le cache (%d contrôlée(s) depuis le "
+                     "lancement)", done)
 
     while True:
         try:
@@ -1789,19 +2000,14 @@ async def hearer(party: Party) -> None:
                            key=lambda it: fails.get(it["id"], 0))
             todo = [it for it in songs if unheard(it)]
             checks = [it for it in songs if unchecked(it, party.refiner_on)]
+            if not (todo or checks):
+                await from_cache()   # rien à demander pour la soirée : le cache
+                continue
             if checks and (song_coming() or not await loop.run_in_executor(None, processing.can_check)):
                 checks = []
             if not (todo or checks) or voice_wanted() or not await loop.run_in_executor(None, processing.hear_ready):
                 continue
             asked: set[str] = set()
-
-            def missed(vid: str, before: int) -> None:
-                """Rien n'est revenu pour cette chanson : c'est compté si la demande est partie pour rien (délai
-                dépassé, réponse fausse), pas si elle n'est pas partie (serveur repris entre-temps)."""
-                if processing.hear_missed() != before:
-                    fails[vid] = fails.get(vid, 0) + 1
-                    if fails[vid] >= 3:
-                        log.info("écoute de %s : trois demandes restées sans réponse, on ne redemande plus", vid)
 
             for item in todo:
                 vid = item["id"]
@@ -1845,6 +2051,7 @@ async def hearer(party: Party) -> None:
                     break
                 asked.add(vid)
                 rev, before = (item.get("lyrics") or {}).get("rev"), processing.hear_missed()
+                party.checking = vid
                 try:
                     lyrics = await loop.run_in_executor(
                         None, processing.ear_verify, {**(item.get("info") or {}), "title": item["title"]},
@@ -1853,20 +2060,14 @@ async def hearer(party: Party) -> None:
                     fails[vid] = fails.get(vid, 0) + 1
                     log.exception("contrôle à l'oreille de %s abandonné (essai %d sur 3)", vid, fails[vid])
                     continue
+                finally:
+                    party.checking = None
                 if lyrics is None:
                     missed(vid, before)
                     break   # serveur repris entre-temps, ou en retard : le reste attendra le tour suivant
-                for it in [party.now, *party.queue]:
-                    if it and it["id"] == vid:
-                        it["lyrics"] = lyrics
-                party.save()
-                if lyrics.get("heard"):
-                    party.wake_refiner.set()   # la fiche a été remplacée par la transcription : à affiner mot à mot
-                if lyrics.get("rev") != rev and party.now and party.now["id"] == vid:
-                    await party.to_tvs({"t": "lyrics", "qid": party.now["qid"], "lyrics": lyrics})
-                    note = ear_note(lyrics)
-                    if note:
-                        await party.to_tvs({"t": "toast", "text": note})
+                await checked(vid, lyrics, rev)
+            if not any(unheard(it) or unchecked(it, party.refiner_on) for it in [party.now, *party.queue]):
+                party.wake_hearer.set()   # la soirée n'attend plus rien : au tour du cache, sans attendre la minute
         except Exception:  # ne doit jamais arrêter la soirée
             log.exception("écoute des chansons de la soirée : tour abandonné")
 
@@ -1993,7 +2194,9 @@ async def healthz(request: web.Request) -> web.Response:
     # direct_down : le lecteur intégré vient-il de refuser des vidéos (lecture directe mise de côté 10 min) ;
     # llm : le tri des résultats par Gemini est-il en service (clé visible de l'appli, fichier d'arrêt absent) ;
     # refining : chanson dont les paroles sont en cours d'alignement mot à mot ; refined : combien l'ont été
-    # (ou ont été tentées) depuis le lancement ; amp : l'ampli est-il relié ; listening : les écrans sont-ils
+    # (ou ont été tentées) depuis le lancement ; checking : chanson dont la fiche de paroles est en cours de
+    # contrôle à l'oreille ; to_check : combien de fiches du cache, hors soirée, attendent ce contrôle (à la
+    # dernière lecture du cache) ; amp : l'ampli est-il relié ; listening : les écrans sont-ils
     # en mode écoute (paroles du morceau que l'ampli joue) ; remote : le retrait de la voix est-il confié au
     # serveur de calcul (déclaré dans voxtral.txt, et pas laissé de côté après un échec).
     return web.json_response({"ok": True, "room": party.room, "relay": party.relay_ws is not None,
@@ -2002,6 +2205,7 @@ async def healthz(request: web.Request) -> web.Response:
                               "direct_down": not sources.direct_available(), "llm": sources.llm_enabled(),
                               "playing": party.now is not None, "queue": len(party.queue),
                               "refining": party.refining, "refined": len(party.refined),
+                              "checking": party.checking, "to_check": party.to_check,
                               "amp": bool(party.amp is not None and party.amp.connected),
                               "listening": party.listen_state() is not None,
                               "remote": processing.remote_ready(),
@@ -2058,24 +2262,35 @@ async def prep_status(request: web.Request) -> web.Response:
 async def prep_search(request: web.Request) -> web.Response:
     """Les vidéos trouvées pour une ligne de la liste, comme pour une recherche de téléphone (même tri), les
     six premières : la page propose la première dont le titre porte celui de la chanson, à défaut la première.
+    Une ligne qui porte le lien d'une vidéo donne cette vidéo-là, seule (sources.link_target) ; écrite « artiste -
+    titre <lien> », elle garde ces noms, qui serviront à chercher les paroles.
     `ready` : déjà prête dans le cache ; `listed` : déjà dans la liste ; `match` : son titre porte celui de la
     ligne ; `wait` : YouTube bloque pour l'instant, elle attendra dans la liste."""
     party: Party = request.app["party"]
     data = await prep_body(request)
-    q = text(data.get("q"), 100)
+    q = text(data.get("q"), SEARCH_MAX)
     if not q:
         raise web.HTTPBadRequest(text="ligne vide")
-    artist, track = prep_names(q)
+    loop, link = asyncio.get_running_loop(), sources.link_target(q)
+    # « artiste - titre <lien> » : la vidéo du lien, et les noms pour chercher ses paroles ; jamais un bout d'adresse
+    artist, track = prep_names(sources.link_rest(q) if link else q)
     try:
-        async with party.search_lock:   # une recherche de vidéos à la fois, téléphones compris
-            found = await asyncio.get_running_loop().run_in_executor(None, sources.search_all, q, False)
-    except Exception as e:  # ni YouTube ni Rutube n'ont répondu
-        log.warning("recherche « %s » (liste de préparation) : %s", q, e)
+        if link is not None:   # une ligne qui est un lien : cette vidéo-là (comme Party.search)
+            found = [await loop.run_in_executor(None, sources.link_item, *link, False)]
+        else:
+            async with party.search_lock:   # une recherche de vidéos à la fois, téléphones compris
+                found = await loop.run_in_executor(None, sources.search_all, q[:100], False)
+    except sources.LinkRefused as e:
+        return web.json_response({"q": q, "items": [], "error": str(e)})
+    except Exception as e:  # ni YouTube ni Rutube n'ont répondu, ou le site du lien
+        log.warning("recherche « %s » (liste de préparation) : %s", q[:100], e)
         return web.json_response({"q": q, "items": [], "error": "La recherche a échoué."})
     listed, items = {it["id"] for it in party.prep if it["status"] != "error"}, []
     for it in found:
         dur = it.get("duration")
         if isinstance(dur, (int, float)) and dur > MAX_DURATION:
+            if link is not None:   # la seule vidéo de la ligne : dire pourquoi elle n'est pas proposée
+                return web.json_response({"q": q, "items": [], "error": "Trop longue (12 min maximum)."})
             continue
         title = text(it.get("title"), 150) or it["id"]
         mode = "asis" if processing.looks_karaoke(title) else "kara"

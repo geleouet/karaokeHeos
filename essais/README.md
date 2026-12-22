@@ -36,8 +36,8 @@ Code de sortie : 0 si tout passe, 1 sinon ; un essai sauté (outil absent, serve
 | Classe | Ce que c'est | Quand |
 |---|---|---|
 | `rapide` | hors ligne, calcul léger (ffmpeg sur quelques secondes de son), moins d'une minute par essai | à chaque changement : c'est la suite par défaut |
-| `navigateur` | la page écran dans un Chrome sans fenêtre, muet et sans réseau | quand `tv.html` ou ce que l'appli lui envoie a changé |
-| `reseau` | le vrai serveur de calcul | sur demande, serveur allumé et libre |
+| `navigateur` | la page écran et la page des téléphones dans un Chrome sans fenêtre, muet et sans réseau | quand `tv.html`, `remote.html`, le relais ou ce que l'appli leur envoie a changé |
+| `reseau` | un vrai service au-dehors : le serveur de calcul, ou les sites du lien collé (VK, Dzen, OK.ru) | sur demande ; pour `calcul_reel`, serveur allumé et libre |
 | `materiel` | un vrai appareil de la maison (ampli, TV) | aucun essai de cette classe pour l'instant |
 | `lourd` | Demucs ou le modèle d'alignement sur ce poste | aucun essai de cette classe pour l'instant ; `calcul_reel -- --local` lance Demucs sur 20 s de son |
 
@@ -61,8 +61,11 @@ Code de sortie : 0 si tout passe, 1 sinon ; un essai sauté (outil absent, serve
 | `liste_preparation` | rapide | la liste de préparation (`/preparer`) : page réservée à ce poste, recherche d'une ligne et lecture d'une playlist, ordre des travaux (la soirée d'abord), égards pour YouTube, échecs et reprise, alignement mot à mot, redémarrage de l'appli | 15 s |
 | `alignement_ailleurs` | rapide | l'écoute du modèle d'alignement confiée au serveur de calcul, contre un faux serveur : cas normal, serveur qui ne le propose pas, serveur occupé, réponses fausses, puis dans la passe mot à mot | 15 s |
 | `transcription` | rapide | les paroles transcrites à l'oreille pour une chanson sans fiche, contre un faux serveur : ce qui part et ce qui revient, serveur qui ne le propose pas, occupé, réponses fausses, corrections de temps que le serveur déclare (`word_shift`, `onset`), découpage en lignes, ce qui est écarté, passe mot à mot, chaîne complète ; un calcul de fond annulé pour laisser la place, un serveur en retard ; puis le serveur pris à la préparation, et la demande refaite par l'appli tant que la chanson attend ou joue | 40 s |
-| `controle` | rapide | le contrôle à l'oreille des fiches de paroles, à partir d'une « écoute » et d'une transcription fabriquées : fiche juste, fiche d'une autre chanson (écartée, ou gardée si le modèle d'alignement la suit), couplet affiché trop tard (déplacé, ou annoncé douteux si le modèle d'alignement le suit là où il est), couplet repris plus loin, chant que l'oreille date trop tôt, clip plus court que la version de la fiche, couplet absent de la fiche, passage inventé par la transcription, fin d'une autre version, final décalé, toute la suite décalée dans une chanson qui se répète, lignes d'un passage déplacé que l'oreille n'a pas entendues (posées sur les reprises de la voix), lignes que le modèle d'alignement suivait par hasard (elles ne retiennent pas un déplacement), transcription qui ne déclare aucune correction de ses temps, tout ce qui ne doit rien changer ; l'alignement mot à mot rejoué derrière le contrôle (fiche que l'alignement libre avait déplacée, texte sans temps) ; puis dans l'appli : une demande par chanson de la soirée, paroles corrigées envoyées à l'écran, serveur pris ou en retard | 5 s |
+| `controle` | rapide | le contrôle à l'oreille des fiches de paroles, à partir d'une « écoute » et d'une transcription fabriquées : fiche juste, fiche d'une autre chanson (écartée, ou gardée si le modèle d'alignement la suit), couplet affiché trop tard (déplacé, ou annoncé douteux si le modèle d'alignement le suit là où il est), couplet repris plus loin, chant que l'oreille date trop tôt, clip plus court que la version de la fiche, couplet absent de la fiche, passage inventé par la transcription, fin d'une autre version, final décalé, toute la suite décalée dans une chanson qui se répète, lignes d'un passage déplacé que l'oreille n'a pas entendues (posées sur les reprises de la voix), lignes que le modèle d'alignement suivait par hasard (elles ne retiennent pas un déplacement), transcription qui ne déclare aucune correction de ses temps, tout ce qui ne doit rien changer ; l'alignement mot à mot rejoué derrière le contrôle (fiche que l'alignement libre avait déplacée, texte sans temps) ; puis dans l'appli : une demande par chanson de la soirée, paroles corrigées envoyées à l'écran, serveur pris ou en retard ; enfin les fiches du cache, contrôlées quand rien ne presse : la soirée puis la liste de préparation d'abord, tout ce qui les fait attendre (y compris une chanson qui arrive pendant que l'appli interroge le serveur), le contrôle abandonné pour une chanson qui arrive, une chanson qui entre dans la file pendant son contrôle, serveur en retard, fiche remplacée, relectures du cache, enchaînement sans attendre la minute | 20 s |
+| `lien` | rapide | un lien collé à la place d'une recherche (YouTube, Rutube, VK, Dzen, OK.ru), sites simulés : ce qui est reconnu comme un lien et l'adresse que l'appli en garde, la vidéo rendue et ses refus, un site qui refuse un instant puis donne la vidéo (redemandé après une pause : une fois pour la fiche, deux pour le téléchargement), la page qui ne fait qu'afficher la vidéo d'un autre site, le téléchargement par le seul extracteur du site, son flux HLS d'abord ; puis dans l'appli : la recherche d'un téléphone, une ligne de la liste de préparation (seule, ou « artiste - titre » suivi du lien), une vidéo qui se révèle trop longue au téléchargement, l'attente annoncée selon le site ; la page des téléphones reconnaît les mêmes liens que l'appli | 4 s |
 | `page` | navigateur | `tv.html` dans un vrai Chrome branché sur le vrai serveur de l'appli : veille, reconnexion, rechargement, une chanson (feuille de paroles, balayage mot à mot, décompte, phonétique, niveau de voix, fin), le mode écoute et son horloge, des paroles transcrites à l'oreille qui arrivent en cours de chanson | 1 min |
+| `page_telephone` | navigateur | `remote.html` dans un vrai Chrome à la taille d'un téléphone, derrière le vrai relais lancé sur ce poste et la vraie liaison de l'appli : prénom demandé, lien collé qui part tout seul et une seule fois, vidéo affichée avec le nom de sa source puis ajoutée à la file, lien refusé avec sa raison, lien tapé à la main, recherche ordinaire et aide à la saisie, vidéo trop longue signalée | 10 s |
+| `lien_reel` | reseau | le lien collé contre les vrais VK, Dzen et OK.ru, sans compte, sur les vidéos que yt-dlp garde pour ses propres essais de ces sites (aucune adresse dans le dépôt) ou sur des liens donnés en argument : la fiche de la vidéo lue par le chemin de l'appli ; avec `-- --telecharger`, jusqu'à deux vidéos par site téléchargées par `download_video` dans le cache de l'essai (flux HLS, format de la TV, son AAC, durée annoncée, fichiers annexes), puis le même lien collé de nouveau, rendu sans rien redemander au site. Un site qui refuse ce jour-là fait échouer l'essai | 30 s ; 2 à 3 min et une centaine de Mo avec `--telecharger` |
 | `calcul_reel` | reseau | le vrai serveur de calcul : retrait de la voix d'un son, préparation d'une chanson entière (avec la transcription de sa voix, faute de fiche de paroles, si le serveur la propose), abandon (`--annulation`), même résultat que ce poste (`--local`, lourd) | selon le serveur |
 
 D'autres essais peuvent s'y ajouter : `python essais/tout.py --liste` donne la liste à jour.
@@ -74,7 +77,8 @@ D'autres essais peuvent s'y ajouter : `python essais/tout.py --liste` donne la l
   s'il passe. Tous les chemins que l'appli calcule en se chargeant (cache, `calcul.txt`, `voxtral.txt`, jetons,
   file d'attente) sont détournés vers lui avant tout usage : le vrai cache n'est ni lu ni écrit.
 - **Le réseau** est coupé : toute connexion vers autre chose que ce poste est refusée et comptée comme un
-  échec. La classe `reseau` le rouvre vers le seul serveur qu'elle essaie.
+  échec. La classe `reseau` le rouvre : vers le seul serveur de calcul pour `calcul_reel`, en entier pour
+  `lien_reel` (les vidéos viennent de serveurs dont le nom change d'une vidéo à l'autre).
 - **La salle** est `ZZZZ`, le relais une adresse de ce poste où personne n'écoute, les serveurs d'essai
   prennent les ports 8790 à 8799.
 - **Les chansons** sont fabriquées (notes tenues, mire animée) et les paroles inventées : aucun morceau, aucune
@@ -84,11 +88,13 @@ D'autres essais peuvent s'y ajouter : `python essais/tout.py --liste` donne la l
 
 - Ce qui s'entend : la qualité du retrait de la voix, du mélange, du niveau sonore à l'oreille.
 - La vraie TV et son appli, le vrai ampli (seulement un faux, qui parle comme lui).
-- YouTube, Rutube, Deezer, LRCLIB et Gemini eux-mêmes : leurs réponses sont simulées. Un changement de leur
-  côté ne se voit pas ici.
+- YouTube, Rutube, VK, Dzen, OK.ru, Deezer, LRCLIB et Gemini eux-mêmes : leurs réponses sont simulées. Un
+  changement de leur côté ne se voit pas ici — sauf, sur demande, pour le lien collé vers VK, Dzen et OK.ru
+  (`lien_reel`).
 - Demucs et le modèle d'alignement eux-mêmes : remplacés par des bouchons, sauf `calcul_reel -- --local`.
-- Le relais et la page des téléphones elle-même : `telephones` essaie ce que l'appli répond aux téléphones,
-  derrière un faux relais ; `preparer.html` n'est pas ouverte dans un navigateur non plus.
+- Le relais en service et la page des téléphones au-delà de la recherche et de l'ajout : `page_telephone`
+  ouvre la page derrière le relais lancé sur ce poste, pour ce chemin-là seulement ; `telephones` essaie ce que
+  l'appli répond aux téléphones, derrière un faux relais ; `preparer.html` n'est ouverte dans aucun navigateur.
 - Les vraies chansons : durées longues, paroles réelles, clips remontés.
 
 ## Écrire un essai
@@ -96,4 +102,5 @@ D'autres essais peuvent s'y ajouter : `python essais/tout.py --liste` donne la l
 Un fichier `essai_<nom>.py` qui commence par les quatre lignes données en tête de `_commun.py`, porte une ligne
 `CLASSE = "rapide"` et une documentation dont la première ligne dit ce qu'il vérifie ; il prend le code de
 l'appli par `c.appli("karaoke")`, compte ses vérifications par `c.verifier(...)` et finit par `c.bilan()`.
-`_commun.py` fournit le dossier de travail, les ports, les sons et les clips fabriqués.
+`_commun.py` fournit le dossier de travail, les ports, les sons et les clips fabriqués ; `_navigateur.py`, le
+Chrome sans fenêtre des essais de la classe `navigateur`.

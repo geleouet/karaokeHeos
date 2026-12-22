@@ -18,13 +18,18 @@ correction de ses temps, et tout ce qui doit ne rien changer : paroles à l'esti
 contrôle coupé dans calcul.txt, serveur pris. Puis la suite de la chaîne : l'alignement mot à mot ne défait pas
 ce que l'oreille a réglé, ni ce que l'alignement libre avait réglé avant elle ; dans l'appli, chaque chanson de
 la soirée est contrôlée une fois, celle qui joue reçoit ses paroles corrigées avec un mot, et une chanson que le
-serveur ne rend pas n'est pas redemandée sans fin.
+serveur ne rend pas n'est pas redemandée sans fin. Enfin les fiches du cache, hors soirée : contrôlées quand rien
+ne presse (la soirée d'abord, puis les chansons de la liste de préparation, puis le reste), jamais pendant qu'une
+chanson se télécharge, attend le retrait de sa voix ou son alignement mot à mot, abandonnées dès qu'une chanson
+arrive, rendues à la chanson qui entre dans la file pendant son contrôle, et le cache relu quand il a changé.
 """
 
 import asyncio
 import copy
 import json
 import sys
+import time
+import types
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # lancé avec python -I : le dossier n'y est pas
@@ -224,7 +229,15 @@ def controler(lyr: Path, stop=None):
 
 
 def lu(lyr: Path) -> dict:
-    return json.loads(lyr.read_text(encoding="utf-8"))
+    """Le fichier de paroles, relu. L'appli le remplace d'un coup pendant que l'essai le relit en boucle : sous
+    Windows, l'ouverture peut être refusée l'espace de ce remplacement. On y revient, comme l'appli le fait."""
+    for attente in (0.02, 0.05, 0.1, 0.2, None):
+        try:
+            return json.loads(lyr.read_text(encoding="utf-8"))
+        except PermissionError:
+            if attente is None:
+                raise
+            time.sleep(attente)
 
 
 lyr = poser("juste", fiche(JUSTE, sure=False))
@@ -920,6 +933,247 @@ async def soiree() -> None:
     party.now, party.queue = None, [element(8, X, {**x["lyrics"], "ear": {"placed": [16, 16]}})]
     await party.maybe_start()
     c.verifier(not [m for m in envois if m.get("t") == "toast"], "fiche confirmée : aucun mot à l'écran")
+
+    c.titre("14. les fiches du cache, hors soirée : contrôlées quand rien ne presse")
+    for vieux in list(K.CACHE.glob("*.lyrics*.json")):   # le cache de cette partie : rien des chansons d'avant
+        vieux.unlink()
+    A, B, C, D, E, F, G, H, I, J, L, M, N, Q = (f"essaiCach{n:02d}" for n in range(1, 15))
+
+    def au_cache(vid: str) -> dict:
+        return lu(K.CACHE / f"{vid}.lyrics.json")
+
+    def appels() -> list[int]:
+        return [a["chanson"] for a in serveur["appels"]]
+
+    def preparee(pid: int, vid: str, **plus) -> dict:
+        return {"pid": pid, "id": vid, "title": f"Chanson préparée {pid}", "mode": "kara", "duration": DUREE, "prep": True,
+                "status": "ready", "stage": "ready", "step": None, **plus}
+
+    p = K.Party(c.SALLE, c.RELAIS)
+    p.refiner_on = True
+    p.to_tvs = to_tvs
+    envois.clear()
+    chanson(A, fiche(tard), 1)                                   # un couplet affiché 9 s trop tard
+    chanson(B, fiche(JUSTE, sure=False), 2)                      # juste ; elle est dans la liste de préparation
+    chanson(C, brut, 3)                                          # pas encore affinée mot à mot
+    chanson(D, {**fiche(JUSTE), "ear": {"placed": [16, 16]}}, 4)  # déjà contrôlée
+    chanson(E, {**fiche(JUSTE), "heard": True}, 5)               # paroles transcrites : pas de fiche à contrôler
+    poser(F, fiche(JUSTE), dans=K.CACHE, voix=6)                 # une fiche dont le clip n'a pas été traité
+    (K.CACHE / f"{F}.mp4").write_bytes(b"")
+    c.verifier(K.unchecked_cache(True) == [A, B] and K.unchecked_cache(True, (B, "absente0000")) == [B, A]
+               and K.unchecked_cache(False) == [A, B, C] and K.cached_sheet(D, True) is None and K.cached_sheet("absente0000", True) is None,
+               "à contrôler dans le cache : les fiches affinées, pas encore contrôlées, dont le clip est traité ; celles de la liste "
+               "de préparation d'abord", (K.unchecked_cache(True), K.unchecked_cache(True, (B,)), K.unchecked_cache(False)))
+    q = element(31, Q, chanson(Q, fiche(JUSTE), 15))
+    p.queue, p.prep = [q], [preparee(1, B)]
+    serveur["rend"], serveur["appels"], j0 = {n: entendu() for n in range(1, 17)}, [], len(c.journal)
+    tache = asyncio.create_task(K.hearer(p))
+    fini = await c.jusqu_a(lambda: "ear" in au_cache(A) and "ear" in au_cache(B), 30, 0.05)
+    await asyncio.sleep(0.4)
+    c.verifier(fini and appels() == [15, 2, 1] and all(a["stop"] is not None for a in serveur["appels"]),
+               "la chanson de la soirée d'abord, puis celle de la liste de préparation, puis le reste du cache ; une demande "
+               "chacune, qui sait laisser la place, et rien pour les autres", appels())
+    a, b = au_cache(A), au_cache(B)
+    c.verifier(a["ear"].get("moved", [0])[0] == 4 and debuts(a) == [VRAI[i]["w"][0] for i in range(16)]
+               and (K.CACHE / f"{A}.lyrics.fiche.json").exists() and b["ear"]["placed"] == [16, 16] and b["sure"] is True
+               and "ear" not in au_cache(C) and au_cache(E).get("ear") is None and "ear" not in au_cache(F),
+               "leurs fichiers de paroles portent le verdict : couplet déplacé (la fiche d'avant gardée à côté), fiche confirmée",
+               (a.get("ear"), b.get("ear")))
+    dit = c.journal[j0:]
+    c.verifier(envois == [] and p.to_check == 0 and p.checking is None
+               and sum("2 fiche(s) du cache à contrôler quand rien ne presse" in x for x in dit) == 1
+               and sum("plus de fiche à contrôler dans le cache (2 contrôlée(s)" in x for x in dit) == 1,
+               "rien ne part aux écrans pour une chanson qui ne joue pas ; le journal dit combien de fiches attendaient, et quand "
+               "il n'en reste plus", (envois, p.to_check, [x for x in dit if "cache" in x]))
+
+    c.titre("15. le cache attend : la soirée et la liste de préparation passent avant")
+    p.queue = [attente]
+    attente["stage"] = "download"
+    await asyncio.sleep(0.2)   # le tour commencé quand rien ne pressait encore s'achève avant que la fiche arrive
+    g = chanson(G, fiche(JUSTE), 7)
+    n0 = len(serveur["appels"])
+
+    async def rien_ne_part(texte: str) -> None:
+        p.recheck = True
+        p.wake_hearer.set()
+        await asyncio.sleep(0.4)
+        c.verifier(len(serveur["appels"]) == n0, texte, appels()[n0:])
+
+    questions: list[int] = []
+    P.hear_ready = lambda: questions.append(1) or True   # chaque « es-tu libre ? » posé au serveur
+    await rien_ne_part("une chanson de la soirée se télécharge : aucun contrôle du cache ne part")
+    p.queue, p.prep = [], [preparee(1, B), preparee(2, "essaiPrep01", status="preparing", stage="download", step="en attente")]
+    await rien_ne_part("la liste de préparation a une chanson à télécharger : le serveur est pour elle")
+    p.prep[1].update(stage="separate", step="en attente du retrait de la voix")
+    await rien_ne_part("elle attend le retrait de sa voix : toujours rien")
+    p.prep = [preparee(1, B)]
+    p.queue = [element(32, C, au_cache(C))]
+    await rien_ne_part("une chanson de la soirée attend l'alignement mot à mot de ses paroles : elle sera contrôlée d'abord")
+    p.queue = [element(33, G, g, mode="asis")]
+    await rien_ne_part("la chanson est dans la file, jouée avec sa voix : sa fiche ne change pas pendant la soirée")
+    p.queue, p.refining = [], G
+    await rien_ne_part("l'alignement mot à mot est sur cette chanson : le contrôle n'écrit pas le même fichier en même temps")
+    P.can_check, vrai_can = (lambda: False), P.can_check
+    p.refining = None
+    await rien_ne_part("contrôle coupé dans calcul.txt (« verification = 0 ») : rien pour le cache non plus")
+    P.can_check = vrai_can
+    c.verifier(not questions, "tant que le cache attend, le serveur n'est même pas interrogé", len(questions))
+
+    async def entre_temps(change, texte: str) -> None:
+        """Rien ne pressait, l'appli demande au serveur s'il est libre ; pendant qu'il répond, `change` arrive."""
+        def libre() -> bool:
+            change()
+            return True
+
+        P.hear_ready = libre
+        await rien_ne_part(texte)
+        P.hear_ready = lambda: True
+        p.queue, p.refining = [], None
+
+    await entre_temps(lambda: setattr(p, "queue", [attente]),
+                      "une chanson arrive pendant que l'appli demande au serveur s'il est libre : le contrôle ne part pas")
+    await entre_temps(lambda: setattr(p, "refining", G), "l'alignement mot à mot prend la chanson pendant cette question : de même")
+    await entre_temps(lambda: setattr(p, "queue", [element(34, G, g, mode="asis")]),
+                      "la chanson entre dans la file pendant cette question : de même, la soirée s'en charge")
+    p.recheck = True
+    p.wake_hearer.set()
+    fini = await c.jusqu_a(lambda: "ear" in au_cache(G), 15, 0.05)
+    c.verifier(fini and appels()[n0:] == [7], "plus rien ne presse : la fiche est contrôlée", appels()[n0:])
+    stop = serveur["appels"][-1]["stop"]
+    libre = stop()
+    p.queue = [attente]
+    soiree_arrive = stop()
+    p.queue, p.prep = [], [preparee(2, "essaiPrep01", status="preparing", stage="separate", step="en attente du retrait de la voix")]
+    liste_arrive = stop()
+    p.prep = [preparee(1, B)]
+    c.verifier(libre is False and soiree_arrive is True and liste_arrive is True,
+               "un contrôle du cache en cours est abandonné dès qu'une chanson arrive, de la soirée ou de la liste de préparation",
+               (libre, soiree_arrive, liste_arrive))
+    # la liste de préparation « en route » (Party.prep_coming), sans rien toucher
+    def liste(*items, pause: bool = False) -> bool:
+        p.prep, p.prep_paused = list(items), pause
+        vu = p.prep_coming()
+        p.prep, p.prep_paused = [preparee(1, B)], False
+        return vu
+
+    attend = preparee(3, "essaiPrep02", status="preparing", stage="download", step="en attente")
+    bloque, vrai_bloque = {"oui": True}, K.sources.youtube_blocked
+    K.sources.youtube_blocked = lambda: bloque["oui"]
+    c.verifier(liste() is False and liste(preparee(1, B)) is False and liste(attend) is False
+               and liste({**attend, "retry_at": 0.0}) is False and liste({**attend, "id": B}) is True
+               and liste(attend, {**attend, "id": B, "retry_at": K.time.monotonic() + 60}) is False
+               and liste(attend, pause=True) is False and liste({**attend, "stage": "separate"}, pause=True) is False
+               and liste({**attend, "stage": "separate", "separating": True}, pause=True) is True,
+               "liste de préparation : finie, suspendue, ou dont le reste attend YouTube (bloqué, ou nouvel essai plus tard), elle "
+               "ne retient pas le cache ; un retrait de voix en cours, si, même liste suspendue")
+    bloque["oui"] = False
+    c.verifier(liste(attend) is True and liste({**attend, "stage": "separate"}) is True
+               and liste({**attend, "status": "error", "stage": "error"}) is False,
+               "YouTube laisse télécharger : la chanson qui attend son tour retient le cache ; une chanson en échec, non")
+    K.sources.youtube_blocked = vrai_bloque
+
+    c.titre("16. le cache et la soirée se croisent ; le serveur ne rend rien ; fiche remplacée")
+    chanson(H, fiche(tard), 8)
+    envois.clear()
+
+    async def sante() -> dict:   # ce que /healthz dit de la salle
+        return json.loads((await K.healthz(types.SimpleNamespace(app={"party": p}))).text)
+
+    def choisie_pendant(wav, language="auto", stop=None):
+        p.now = element(41, H, au_cache(H))   # prise dans les chansons prêtes pendant son contrôle : elle démarre
+        time.sleep(0.4)                       # le serveur transcrit : le temps de lire /healthz pendant le contrôle
+        return transcrire(wav, language, stop)
+
+    P.remote_transcribe = choisie_pendant
+    p.recheck = True
+    p.wake_hearer.set()
+    await c.jusqu_a(lambda: p.checking == H, 5, 0.02)
+    pendant = await sante()
+    fini = await c.jusqu_a(lambda: "ear" in au_cache(H) and len(envois) >= 2, 15, 0.05)
+    await asyncio.sleep(0.3)
+    P.remote_transcribe = transcrire
+    apres = await sante()
+    c.verifier((pendant.get("checking"), pendant.get("to_check")) == (H, 1) and (apres.get("checking"), apres.get("to_check")) == (None, 0),
+               "/healthz dit quelle fiche est en cours de contrôle et combien attendent ; plus rien une fois le contrôle fini",
+               [(s.get("checking"), s.get("to_check")) for s in (pendant, apres)])
+    c.verifier(fini and p.now is not None and p.now["lyrics"] == au_cache(H) and p.now["lyrics"]["ear"].get("moved", [0])[0] == 4
+               and envois == [{"t": "lyrics", "qid": 41, "lyrics": p.now["lyrics"]}, {"t": "toast", "text": "Paroles recalées à l'oreille"}]
+               and appels().count(8) == 1,
+               "une chanson entrée dans la file pendant son contrôle : elle reçoit ses paroles contrôlées, l'écran qui la joue "
+               "aussi, avec un mot ; une seule demande", ([(m.get("t"), m.get("qid"), m.get("text")) for m in envois], appels()[-3:]))
+    p.now = None
+    chanson(I, fiche(JUSTE), 9)
+    chanson(J, fiche(JUSTE), 10)
+
+    def en_retard_pour_une(wav, language="auto", stop=None):
+        rendu = transcrire(wav, language, stop)
+        if serveur["appels"][-1]["chanson"] != 9:
+            return rendu
+        P._transcribe_missed += 1   # comme un délai dépassé : la demande est partie pour rien
+        return None
+
+    P.remote_transcribe = en_retard_pour_une
+    n0, j0 = len(serveur["appels"]), len(c.journal)
+    p.recheck = True
+    p.wake_hearer.set()
+    await c.jusqu_a(lambda: appels()[n0:].count(9) >= 3 and "ear" in au_cache(J), 15, 0.05)
+    p.recheck = True
+    p.wake_hearer.set()
+    await asyncio.sleep(0.5)
+    P.remote_transcribe = transcrire
+    c.verifier(appels()[n0:] == [9, 10, 9, 9] and "ear" not in au_cache(I) and p.to_check == 0
+               and sum("trois demandes restées sans réponse" in x for x in c.journal[j0:]) == 1,
+               "serveur en retard pour une fiche du cache : la suivante passe, elle est redemandée après, trois fois en tout, puis "
+               "plus de la soirée (même quand le cache est relu)", appels()[n0:])
+    (K.CACHE / f"{I}.lyrics.json").unlink()
+    chanson(L, {**fiche(faux), "words": [0, 16]}, 11)   # la fiche d'une autre chanson, que le modèle d'alignement ne suit pas
+    p.refined.add(L)
+    p.rescan = False
+    p.wake_refiner.clear()
+    p.recheck = True
+    p.wake_hearer.set()
+    fini = await c.jusqu_a(lambda: "ear" in au_cache(L), 15, 0.05)
+    await asyncio.sleep(0.2)
+    c.verifier(fini and au_cache(L).get("heard") is True and "words" not in au_cache(L) and L not in p.refined and p.rescan is True
+               and p.wake_refiner.is_set() and (K.CACHE / f"{L}.lyrics.fiche.json").exists(),
+               "fiche du cache remplacée par la transcription : ses nouvelles paroles repassent par l'alignement mot à mot, même "
+               "si la fiche y était déjà passée depuis le lancement", (au_cache(L).get("heard"), L in p.refined, p.rescan))
+
+    c.titre("17. le cache est relu quand il reçoit des fiches, sinon de loin en loin")
+    chanson(M, fiche(JUSTE), 12)
+    n0 = len(serveur["appels"])
+    p.wake_hearer.set()
+    await asyncio.sleep(0.5)
+    c.verifier(len(serveur["appels"]) == n0, "tout est contrôlé, une fiche arrive sans rien dire : le cache n'est pas relu à chaque tour",
+               appels()[n0:])
+    K.CACHE_SCAN = 0.3   # dix minutes en service
+    p.recheck = True     # ce que font l'alignement mot à mot et la préparation à l'avance quand ils laissent une fiche
+    p.wake_hearer.set()
+    fini = await c.jusqu_a(lambda: "ear" in au_cache(M), 15, 0.05)
+    c.verifier(fini and appels()[n0:] == [12], "le cache a reçu des fiches (`recheck`) : relu tout de suite, la fiche est contrôlée",
+               appels()[n0:])
+    chanson(N, fiche(JUSTE), 13)
+    fini = await c.jusqu_a(lambda: "ear" in au_cache(N), 15, 0.05)
+    c.verifier(fini and appels()[n0:] == [12, 13], "sans rien dire : elle est trouvée à la lecture suivante du cache (CACHE_SCAN)",
+               appels()[n0:])
+
+    c.titre("18. de la soirée au cache, d'une fiche à la suivante : sans attendre la minute")
+    K.CACHE_SCAN, K.HEAR_EVERY = 600.0, 30.0   # comme en service : entre deux tours, seuls les réveils font avancer
+    await asyncio.sleep(0.3)                    # le tour en cours s'achève ; le suivant n'aura lieu qu'à un réveil
+    R, S, T = "essaiCach15", "essaiCach16", "essaiCach17"
+    serveur["rend"][17] = entendu()
+    r = element(51, R, chanson(R, fiche(JUSTE), 14))
+    chanson(S, fiche(JUSTE), 16)
+    chanson(T, fiche(JUSTE), 17)
+    p.queue, n0 = [r], len(serveur["appels"])
+    p.recheck = True
+    p.wake_hearer.set()
+    fini = await c.jusqu_a(lambda: all("ear" in au_cache(v) for v in (R, S, T)), 8, 0.05)
+    c.verifier(fini and appels()[n0:] == [14, 16, 17],
+               "un seul réveil : la chanson de la soirée, puis les deux fiches du cache, l'une derrière l'autre", appels()[n0:])
+    K.HEAR_EVERY = 0.05
+    tache.cancel()
+    await asyncio.gather(tache, return_exceptions=True)
 
 
 asyncio.run(soiree())

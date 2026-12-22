@@ -33,6 +33,11 @@ téléphones ── HTTPS / WebSocket ──> relais (relay/, sur un serveur joi
 
 - Recherche sur YouTube et Rutube, téléchargement par yt-dlp dans `cache/`, tri des résultats par un modèle
   Gemini quand une clé est fournie (sinon par règles).
+- Un lien collé dans la recherche donne la vidéo de ce lien, seule : YouTube, Rutube, et trois sites où l'appli
+  ne sait pas chercher, VK, Dzen et OK.ru. L'appli ne garde du lien que le site et l'identifiant de la vidéo,
+  et refait l'adresse elle-même : un téléphone ne lui fait jamais ouvrir une adresse quelconque. yt-dlp n'a
+  droit qu'à l'extracteur du site ; une page de VK ou d'OK.ru qui ne fait qu'afficher une vidéo de YouTube ou
+  de Rutube donne cette vidéo-là, prise à son site.
 - Une vidéo déjà en karaoké passe telle quelle. Pour un clip original : retrait de la voix (Demucs), paroles
   cherchées sur LRCLIB, calées sur la voix ligne à ligne puis mot à mot (modèle MMS_FA), translittération du
   russe à la française.
@@ -53,7 +58,10 @@ téléphones ── HTTPS / WebSocket ──> relais (relay/, sur un serveur joi
   ligne, ou une sur cinq du passage). Quand les deux témoins se contredisent, rien n'est touché et l'écran
   annonce des paroles peut-être décalées. Le verdict est
   gardé dans le champ `ear` des paroles ; la chanson qui joue reçoit ses paroles corrigées avec un mot à
-  l'écran (`verification = 0` dans `calcul.txt` pour s'en passer).
+  l'écran (`verification = 0` dans `calcul.txt` pour s'en passer). Les chansons du cache qui ne sont pas dans
+  la file — soirées passées, liste de préparation — sont contrôlées de la même façon quand rien ne presse, une
+  à la fois, pour l'être déjà le jour où on les chante : la soirée passe toujours avant, et un contrôle en
+  cours est abandonné dès qu'une chanson arrive.
 - Trois niveaux de voix par chanson (voix retirée, voix à 35 %, voix d'origine) ; sur l'écran Chrome, réglage
   continu pendant la chanson, aux touches `+` et `-` du clavier.
 - Aide à la saisie « artiste — titre » par l'annuaire public de Deezer.
@@ -62,9 +70,10 @@ téléphones ── HTTPS / WebSocket ──> relais (relay/, sur un serveur joi
 - La file est enregistrée : un redémarrage ne la perd pas.
 - Toutes les chansons sont ramenées au même niveau sonore (`niveau` dans `calcul.txt`).
 - Préparation à l'avance : la page `http://127.0.0.1:8765/preparer`, ouverte sur le PC, prend une liste de
-  chansons (« artiste - titre », ou l'adresse d'une playlist publique de Deezer), propose une vidéo pour
-  chacune, puis les télécharge et les traite quand aucune chanson de la soirée n'attend. Le jour venu, elles
-  démarrent sans attente.
+  chansons (« artiste - titre », le lien d'une vidéo, les deux à la suite pour avoir cette vidéo et ses paroles
+  cherchées à ces noms, ou l'adresse d'une playlist publique de Deezer), propose une vidéo pour chacune, puis
+  les télécharge et les traite quand aucune chanson de la soirée n'attend. Le jour venu, elles démarrent sans
+  attente.
 - Journal : un fichier par jour dans `journal/` (30 jours gardés), et `plantage.log` pour un arrêt brutal.
 
 ## Dossiers
@@ -158,5 +167,15 @@ versionnés.
   fiches décalées exprès de 8 s à partir d'un couplet : écart retrouvé dans 32 chansons sur 34 quand la suite
   s'affiche trop tard, 15 sur 18 quand elle s'affiche trop tôt, et 96 à 98 % des lignes recalées à 0,3 s de
   leur place. 1 224 fiches d'une autre chanson essayées sur ces voix : 1 220 écartées sur le texte, 3
-  annoncées douteuses, 1 remplacée par ce qui s'entend. Une chanson de la liste de préparation n'est
-  contrôlée qu'une fois dans la file de la soirée.
+  annoncées douteuses, 1 remplacée par ce qui s'entend. Le contrôle du cache passe quand rien ne presse :
+  une chanson ajoutée à la file sitôt téléchargée peut encore être contrôlée pendant qu'elle joue.
+- Lien collé : la durée d'une vidéo de YouTube n'est connue qu'au téléchargement (une vidéo de plus de 12 min
+  est refusée à ce moment-là, avec la raison). VK, Dzen et OK.ru sont lus par yt-dlp sans compte : une vidéo
+  réservée aux inscrits est refusée. Essayé le 22/12/2026 contre les trois sites par le chemin de l'appli
+  (`essais/essai_lien_reel.py`), sur six de leurs vidéos publiques : la fiche vient en 1 à 18 s selon le
+  moment, la vidéo est prête à jouer 9 à 34 s après la demande. VK bride chaque connexion à ~2 Mbit/s : l'appli
+  prend son flux HLS par 8 morceaux à la fois (22 s pour 1 min de vidéo en 720p, 34 s pour 2 min 34 ; son
+  fichier d'un seul tenant demandait 175 s pour la seconde), soit une cinquantaine de secondes pour une chanson
+  de 4 min, par extrapolation. OK.ru refuse par moments une demande qu'il accepte l'instant d'après : l'appli
+  la refait, une fois pour la fiche et deux pour le téléchargement, ce qui retarde d'autant le refus d'une
+  vidéo vraiment retirée. Trois sites sur un seul jour : rien ne dit qu'ils répondront de même demain.

@@ -167,11 +167,11 @@
   </section>
 
   <form id="searchForm" autocomplete="off">
-    <input type="search" id="q" placeholder="Chanson, artiste… (ex. Кино Группа крови)" enterkeyhint="search">
+    <input type="search" id="q" placeholder="Chanson, artiste… ou lien d'une vidéo" enterkeyhint="search">
     <button type="submit" id="searchBtn">Chercher</button>
   </form>
   <ul id="suggest" hidden></ul>
-  <div class="hint">Une vidéo « караоке » ou « минус » passe telle quelle. Pour un clip original, la voix est retirée et les paroles s'affichent avec la phonétique.</div>
+  <div class="hint">Une vidéo « караоке » ou « минус » passe telle quelle. Pour un clip original, la voix est retirée et les paroles s'affichent avec la phonétique. Un lien YouTube, Rutube, VK, Dzen ou OK.ru collé dans la recherche donne cette vidéo.</div>
   <label class="toggle"><input type="checkbox" id="keepVoice"> Garder la voix d'origine (pas de traitement)</label>
   <div class="toggle" id="forRow" title="Le prénom affiché sur la TV quand ce sera le tour de la chanson" hidden>
     <label for="forSel">🎤 Pour</label>
@@ -216,6 +216,9 @@ if (!Element.prototype.replaceChildren) {  // Safari < 14
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   $("code").textContent = code;
   const MAX_DURATION = 12 * 60;  // même limite que l'appli sur le PC
+  const SOURCES = { rutube: "Rutube", vk: "VK", dzen: "Dzen", ok: "OK.ru" };  // d'où vient une vidéo qui n'est pas de YouTube
+  // Un lien collé dans la recherche : l'appli donne alors cette vidéo-là au lieu de chercher (mêmes sites qu'elle).
+  const isLink = (s) => /https?:\/\/[^\s<>"']|(?:^|[^\w.@\/-])(?:[\w-]+\.)*(?:youtube\.com|youtu\.be|youtube-nocookie\.com|rutube\.ru|vk\.com|vk\.ru|vkvideo\.ru|dzen\.ru|zen\.yandex\.ru|ok\.ru|odnoklassniki\.ru)\//i.test(s);
 
   let uid = localStorage.getItem("karaoke.uid");
   if (!uid) { uid = crypto.getRandomValues(new Uint32Array(2)).join("-"); localStorage.setItem("karaoke.uid", uid); }
@@ -465,7 +468,7 @@ if (!Element.prototype.replaceChildren) {  // Safari < 14
         li.append(img, meta, x); ul.append(li); continue;
       }
       else if (it.direct) { const bd = el("span", "badge warn", "voix d'origine"); bd.title = "YouTube bloque les téléchargements : lecture directe, sans retrait de la voix"; sub.prepend(bd, " "); }
-      else if (it.src === "rutube") sub.prepend(el("span", "badge src", "Rutube"), " ");
+      else if (SOURCES[it.src]) sub.prepend(el("span", "badge src", SOURCES[it.src]), " ");
       const b = el("button", "small", "＋"); b.type = "button"; b.title = "Ajouter à la file";
       if (it.duration && it.duration > MAX_DURATION) {
         // L'appli refuse au-delà de 12 min (dessin animé entier, film, compilation) : le dire avant le clic.
@@ -505,9 +508,21 @@ if (!Element.prototype.replaceChildren) {  // Safari < 14
     setTimeout(() => { $("searchBtn").disabled = false; }, 8000);
   }
   $("searchForm").addEventListener("submit", (e) => { e.preventDefault(); doSearch(null); });
-  $("q").addEventListener("input", () => {
+  // Un lien collé part tout seul, sans appui sur « Chercher ». Selon le navigateur et le clavier, coller donne
+  // l'événement « paste » (avant que la case ait son nouveau contenu), « input » de type insertFromPaste, ou
+  // les deux : le lien ne part qu'une fois.
+  let linkSent = "";
+  function searchLink() {
+    const q = $("q").value.trim();
+    if (!isLink(q) || q === linkSent) return;
+    linkSent = q; setTimeout(() => { linkSent = ""; }, 3000);
+    $("q").blur(); doSearch(null);
+  }
+  $("q").addEventListener("paste", () => setTimeout(searchLink, 0));
+  $("q").addEventListener("input", (e) => {
     clearTimeout(sugTimer);
     const q = $("q").value.trim().slice(0, 60).trim();
+    if (isLink($("q").value)) { hideSuggest(); if (e.inputType === "insertFromPaste") searchLink(); return; }  // pas un titre à compléter
     if (q.length < 3) { hideSuggest(); return; }
     // une demande après 0,5 s sans frappe : le relais n'accepte que 2 messages par seconde et par téléphone
     sugTimer = setTimeout(() => {

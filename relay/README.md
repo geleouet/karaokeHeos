@@ -18,6 +18,7 @@ de la maison, qui n'ouvre ainsi aucun port vers Internet. Il ne garde rien sur d
 | `/<CODE>` | page des téléphones (`static/remote.html`), `<CODE>` = les quatre lettres de la salle |
 | `/ws/room/<CODE>` | WebSocket d'un téléphone |
 | `/ws/host?room=<CODE>` | WebSocket du PC, avec l'en-tête `Authorization: Bearer <secret>` |
+| `/tv/pc` | `{"pc": "192.168.x.y"}` : l'adresse du PC sur le réseau de la maison, pour l'appli d'une TV sortie par la même box ; `{"pc": null}` pour tout autre demandeur |
 | `/healthz` | `{"ok": true, "rooms": 1, "hosts": 1, "phones": 3}` |
 
 Le protocole (qui envoie quoi) est décrit en tête de `relay.py`. Garde-fous, constantes en haut du même

@@ -8,6 +8,10 @@ connecte à /ws/room/<CODE>. Le relais ne connaît rien au karaoké : il transme
   relais -> hôte              : {"event": "join"|"leave", "cid": cid}
   hôte -> relais              : {"to": cid | "*", "msg": <message>}
   relais -> téléphone         : <message> tel quel, ou {"t": "host_offline"}
+  hôte -> relais              : {"lan": "192.168.x.y"}, son adresse sur le réseau de la maison
+
+L'appli d'une TV demande /tv/pc pour trouver le PC : le relais ne donne cette adresse qu'à un appareil sorti
+sur Internet par la même box que le PC. La TV parle ensuite au PC directement.
 
 Configuration par variables d'environnement :
   KARAOKE_HOST_TOKEN  secret partagé avec le PC (obligatoire)
@@ -17,6 +21,7 @@ Configuration par variables d'environnement :
 
 import asyncio
 import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -45,6 +50,9 @@ class Room:
         self.host: web.WebSocketResponse | None = None
         self.clients: dict[str, web.WebSocketResponse] = {}
         self.host_lost_at = 0.0
+        self.host_at = 0.0
+        self.origin = ""     # adresse publique d'où vient l'hôte
+        self.lan = ""        # son adresse sur le réseau de la maison, s'il l'a dite
 
 
 class Bucket:
@@ -65,6 +73,20 @@ class Bucket:
 
 
 rooms: dict[str, Room] = {}
+
+
+def origin_of(request: web.Request) -> str:
+    """Adresse publique du demandeur : nginx, seul à joindre le relais, l'écrit lui-même dans X-Forwarded-For."""
+    return request.headers.get("X-Forwarded-For") or request.remote or ""
+
+
+def lan_address(value) -> str:
+    """`value` si c'est une adresse IPv4 de réseau privé, sinon rien."""
+    try:
+        ip = ipaddress.IPv4Address(value) if isinstance(value, str) else None
+    except ValueError:
+        return ""
+    return str(ip) if ip is not None and ip.is_private else ""
 
 
 async def send(ws: web.WebSocketResponse | None, payload) -> None:
@@ -93,6 +115,8 @@ async def ws_host(request: web.Request) -> web.WebSocketResponse:
         log.info("salle %s : nouvel hôte, l'ancien est remplacé", code)
         await room.host.close(code=4000, message=b"remplace")
     room.host = ws
+    room.host_at = time.monotonic()
+    room.origin, room.lan = origin_of(request), ""
     log.info("salle %s : hôte connecté (%d téléphones)", code, len(room.clients))
     for cid in list(room.clients):
         await send(ws, {"event": "join", "cid": cid})
@@ -103,6 +127,9 @@ async def ws_host(request: web.Request) -> web.WebSocketResponse:
                 continue
             try:
                 data = json.loads(msg.data)
+                if isinstance(data, dict) and "lan" in data:
+                    room.lan = lan_address(data["lan"])
+                    continue
                 to, body = data["to"], data["msg"]
             except (ValueError, KeyError, TypeError):
                 continue
@@ -169,6 +196,14 @@ async def page_home(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(STATIC / "home.html", headers={"Cache-Control": "no-cache"})
 
 
+async def tv_pc(request: web.Request) -> web.Response:
+    """Où est le PC, pour l'appli d'une TV de la même maison : {"pc": "192.168.x.y"}, ou {"pc": null}."""
+    origin = origin_of(request)
+    here = [r for r in rooms.values() if r.host is not None and r.lan and origin and r.origin == origin]
+    pc = max(here, key=lambda r: r.host_at).lan if here else None
+    return web.json_response({"pc": pc}, headers={"Cache-Control": "no-store"})
+
+
 async def healthz(request: web.Request) -> web.Response:
     hosts = sum(1 for r in rooms.values() if r.host is not None)
     phones = sum(len(r.clients) for r in rooms.values())
@@ -198,6 +233,7 @@ def make_app(token: str) -> web.Application:
     app["token"] = token
     app.cleanup_ctx.append(start_sweeper)
     app.router.add_get("/healthz", healthz)
+    app.router.add_get("/tv/pc", tv_pc)
     app.router.add_get("/ws/host", ws_host)
     app.router.add_get("/ws/room/{code}", ws_room)
     app.router.add_static("/static/", STATIC)

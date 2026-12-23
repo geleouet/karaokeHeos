@@ -2105,6 +2105,11 @@ async def relay_client(party: Party, token: str) -> None:
                     party.relay_ws = ws
                     backoff = 1
                     log.info("relais connecté : les téléphones peuvent rejoindre %s", party.join_url)
+                    # Où trouver ce PC sur le réseau de la maison, pour l'appli d'une TV (relay.py, /tv/pc) :
+                    # l'adresse de la carte réseau qui vient de joindre le relais.
+                    here = ws.get_extra_info("sockname")
+                    if here:
+                        await ws.send_json({"lan": here[0]})
                     await party.state_to_tvs()
                     async for msg in ws:
                         if msg.type == WSMsgType.TEXT:

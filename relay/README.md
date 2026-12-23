@@ -19,12 +19,24 @@ de la maison, qui n'ouvre ainsi aucun port vers Internet. Il ne garde rien sur d
 | `/ws/room/<CODE>` | WebSocket d'un téléphone |
 | `/ws/host?room=<CODE>` | WebSocket du PC, avec l'en-tête `Authorization: Bearer <secret>` |
 | `/tv/pc` | `{"pc": "192.168.x.y"}` : l'adresse du PC sur le réseau de la maison, pour l'appli d'une TV sortie par la même box ; `{"pc": null}` pour tout autre demandeur |
+| `/tv/lier` | le code qu'affiche une TV éloignée, puis sa clé une fois ce code tapé sur un téléphone de la salle |
+| `/e/<clé>/…` | ce qu'une TV reliée demande au PC (écran, vidéos, `/ws/tv`), et rien d'autre de lui |
+| `/e/<clé>/billet`, `/m/<billet>/<fichier>` | le billet d'une TV reliée, puis une vidéo par ce billet, en HTTP simple |
+| `/ws/pipe` | WebSocket ouvert par le PC pour répondre à une TV, avec le même secret que `/ws/host` |
 | `/healthz` | `{"ok": true, "rooms": 1, "hosts": 1, "phones": 3}` |
 
 Le protocole (qui envoie quoi) est décrit en tête de `relay.py`. Garde-fous, constantes en haut du même
 fichier : 60 téléphones par salle, 16 Kio par message de téléphone et 1 Mio par message du PC, 20 messages
 d'un coup puis 2 par seconde et par téléphone, ping toutes les 25 s, salle sans PC supprimée au bout de 6 h
 (dans les 10 min si plus aucun téléphone n'y est).
+
+Une TV éloignée reçoit les chansons par le serveur : environ 25 Mo chacune, qui montent du PC puis redescendent.
+Le relais ne garde ni vidéo ni clé : c'est le PC qui lui donne, à chaque connexion, les empreintes des clés qu'il
+accepte (`app/tunnel.py`). La clé est dans l'adresse des demandes, donc dans le journal d'accès de nginx.
+
+Le lecteur vidéo d'une TV Samsung de 2016 refuse tout HTTPS, alors que le reste de la page y passe : nginx laisse donc
+`/m/` en HTTP simple, sur le port 80, et renvoie tout le reste vers le HTTPS. Quelqu'un placé sur le trajet peut voir
+la vidéo et son billet ; ce billet n'ouvre que les vidéos, et tombe quand on retire la TV.
 
 Seul le PC peut ouvrir une salle : il lui faut le secret. Un téléphone n'a besoin que du code de la salle,
 c'est l'invitation.
@@ -110,7 +122,8 @@ sudo certbot --nginx -d karaoke.example.org
 curl https://karaoke.example.org/healthz
 ```
 
-Le résultat attendu, après certbot, est dans `nginx-karaoke.conf`.
+Certbot renvoie tout le port 80 vers le HTTPS. Pour les TV éloignées, remplacer ensuite son second bloc par celui de
+`nginx-karaoke.conf`, qui laisse passer `/m/`, puis recharger nginx.
 
 Côté PC, deux choses désignent le relais :
 

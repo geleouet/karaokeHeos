@@ -39,6 +39,7 @@ import logging
 import os
 import random
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -53,6 +54,7 @@ import deezer  # noqa: E402
 import heos  # noqa: E402
 import processing  # noqa: E402
 import sources  # noqa: E402
+import tunnel  # noqa: E402
 from sources import MAX_DURATION, VIDEO_ID, YT_COMMON, YT_FORMAT, YoutubeBlocked  # noqa: E402,F401
 
 log = logging.getLogger("karaoke")
@@ -219,6 +221,12 @@ class Party:
         self.now: dict | None = None
         self.people: dict[str, dict | None] = {}  # cid du relais -> {"name", "uid"}
         self.relay_ws: aiohttp.ClientWebSocketResponse | None = None
+        # TV éloignées, servies par le relais (tunnel.py) : celles qu'on accepte, et les codes en cours de validation.
+        self.links = tunnel.Links(CACHE / "tv-reliees.json")
+        self.tunnel: tunnel.Tunnel | None = None
+        self.tv_base = tunnel.TV_BASE
+        self.pairing: dict[str, tuple[str, str, str]] = {}   # code -> (clé proposée, cid du téléphone, prénom)
+        self.pair_misses: list[float] = []                   # instants des derniers codes refusés
         self.tvs: set[web.WebSocketResponse] = set()
         self.embed_tvs: set[web.WebSocketResponse] = set()  # écrans capables de la lecture directe (Chrome)
         self.ctl_tvs: set[web.WebSocketResponse] = set()    # écrans qui appliquent les réglages des téléphones
@@ -688,6 +696,13 @@ class Party:
             if gone:
                 log.info("téléphone parti : %s (%d branché(s))", gone["name"], len(self.people))
             return
+        if event == "open":
+            if self.tunnel is not None:
+                self.spawn(self.tunnel.serve(data))
+            return
+        if event == "paired":
+            await self.on_paired(data)
+            return
         cid, m = data.get("from"), data.get("msg")
         if not isinstance(cid, str) or not isinstance(m, dict):
             return
@@ -700,7 +715,8 @@ class Party:
             self.spawn(slow(cid, m))
             return
         handler = {"hello": self.on_hello, "add": self.on_add, "remove": self.on_remove,
-                   "skip": self.on_skip, "ctl": self.on_ctl}.get(m.get("t"))
+                   "skip": self.on_skip, "ctl": self.on_ctl, "tvs": self.on_tvs, "tv_link": self.on_tv_link,
+                   "tv_unlink": self.on_tv_unlink}.get(m.get("t"))
         if handler:
             await handler(cid, m)
 
@@ -982,6 +998,57 @@ class Party:
             return
         await self.to_tvs({"t": "ctl", "do": do, "dir": 0 if do == "pause" else way, "qid": self.now["qid"],
                            "by": person["name"]})
+
+    # ---------- TV éloignées ----------
+    async def to_relay(self, msg: dict) -> None:
+        ws = self.relay_ws
+        if ws is not None and not ws.closed:
+            try:
+                await ws.send_str(json.dumps(msg))
+            except (ConnectionResetError, RuntimeError):
+                pass
+
+    async def on_tvs(self, cid: str, m: dict, note: str = "") -> None:
+        await self.to_phone(cid, {"t": "tvs", "items": self.links.public(), "note": note})
+
+    async def on_tv_link(self, cid: str, m: dict) -> None:
+        """Le code affiché par une TV, tapé sur un téléphone : on propose une clé au relais, qui la remet à la TV
+        si ce code est bien affiché quelque part (on_paired). Dix codes refusés en dix minutes, et on attend."""
+        person, code, now = self.people.get(cid), re.sub(r"\s", "", str(m.get("code") or "")[:12]), time.monotonic()
+        if person is None:
+            await self.to_phone(cid, {"t": "who"})
+            return
+        self.pair_misses = [t for t in self.pair_misses if now - t < 600]
+        if len(self.pair_misses) >= 10:
+            await self.on_tvs(cid, m, "Trop de codes refusés. Réessaie dans dix minutes.")
+        elif not re.fullmatch(r"[0-9]{6}", code):
+            await self.on_tvs(cid, m, "Le code affiché sur la TV a six chiffres.")
+        elif code not in self.pairing:
+            self.pairing[code] = (secrets.token_urlsafe(24), cid, person["name"])
+            await self.to_relay({"pair": code, "key": self.pairing[code][0]})
+
+    async def on_paired(self, data: dict) -> None:
+        key, cid, name = self.pairing.pop(str(data.get("code")), ("", "", ""))
+        if not key:
+            return
+        if data.get("ok") is not True:
+            self.pair_misses.append(time.monotonic())
+            await self.on_tvs(cid, {}, "Aucune TV n'affiche ce code. Vérifie-le sur l'écran.")
+            return
+        self.links.add(key, name)
+        log.info("TV éloignée reliée par %s (%d en tout)", name, len(self.links.items))
+        await self.to_relay({"tvs": self.links.hashes()})
+        await self.on_tvs(cid, {}, "TV reliée : l'écran s'ouvre dans quelques secondes.")
+
+    async def on_tv_unlink(self, cid: str, m: dict) -> None:
+        person = self.people.get(cid)
+        if person is None:
+            await self.to_phone(cid, {"t": "who"})
+            return
+        if self.links.remove(m.get("id")):
+            log.info("TV éloignée retirée par %s (%d restante(s))", person["name"], len(self.links.items))
+            await self.to_relay({"tvs": self.links.hashes()})   # le relais ferme aussitôt ce qu'elle avait d'ouvert
+        await self.on_tvs(cid, m, "TV retirée.")
 
     # ---------- chansons déjà prêtes ----------
     async def refresh_catalog(self) -> None:
@@ -2110,6 +2177,8 @@ async def relay_client(party: Party, token: str) -> None:
                     here = ws.get_extra_info("sockname")
                     if here:
                         await ws.send_json({"lan": here[0]})
+                    party.tunnel = tunnel.Tunnel(session, ws, url.partition("/ws/host")[0] + "/ws/pipe", token, party.tv_base)
+                    await ws.send_json({"tvs": party.links.hashes()})
                     await party.state_to_tvs()
                     async for msg in ws:
                         if msg.type == WSMsgType.TEXT:
@@ -2125,7 +2194,8 @@ async def relay_client(party: Party, token: str) -> None:
                 log.warning("relais injoignable (%s), nouvel essai dans %d s", e, backoff)
             finally:
                 if party.relay_ws is not None:
-                    party.relay_ws = None
+                    party.relay_ws = party.tunnel = None
+                    party.pairing.clear()
                     party.relay_lost()
                     await party.state_to_tvs()
             await asyncio.sleep(backoff)

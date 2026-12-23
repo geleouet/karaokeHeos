@@ -238,7 +238,34 @@ async def scenario(tab, party) -> None:
     c.verifier(v["barre"] is not None and not v["barre"]["ouverte"] and v["barre"]["volume"] == "Volume 29", "plus rien ne joue : il ne reste que le volume de l'ampli", v["barre"])
     party.on_skip = vrai_skip
 
-    c.titre("9. la page elle-même")
+    c.titre("9. relier une TV éloignée")
+    async def tv(chemin: str):
+        async with aiohttp.ClientSession() as h, h.get(f"http://127.0.0.1:{PORT}{chemin}") as r:
+            return await r.json()
+
+    async def taper(code: str) -> None:
+        await tab.js(f"(() => {{ document.getElementById('tvCode').value = {json.dumps(code)}; document.getElementById('tvForm').requestSubmit(); return 1; }})()")
+
+    LISTE = "JSON.stringify([...document.querySelectorAll('#tvList li .t')].map((x) => x.textContent))"
+    await tab.js("(() => { document.getElementById('tvBtn').click(); return 1; })()")
+    await taper("12 34")
+    await asyncio.sleep(0.4)
+    v = await vu(tab)
+    c.verifier(any("error" in cls and "six chiffres" in t for cls, t in v["notices"]), "un code trop court est refusé, avec la raison", v["notices"])
+    code = await tv("/tv/lier")
+    await taper(code["code"][:3] + " " + code["code"][3:])
+    await c.jusqu_a(lambda: len(party.links.items) == 1, 3)
+    await asyncio.sleep(0.4)
+    v = await vu(tab)
+    c.verifier(json.loads(await tab.js(LISTE)) == ["Reliée par Essai"] and any("ok" in cls and "reliée" in t for cls, t in v["notices"]),
+               "le code affiché par la TV, tapé avec son espace, la relie : la page le dit et la montre", v["notices"])
+    c.verifier(bool((await tv("/tv/lier?wait=" + code["wait"]))["key"]), "la TV reçoit sa clé")
+    await tab.js("(() => { document.querySelector('#tvList button').click(); return 1; })()")
+    await c.jusqu_a(lambda: not party.links.items, 3)
+    await asyncio.sleep(0.3)
+    c.verifier(not party.links.items and json.loads(await tab.js(LISTE)) == [], "« Retirer » la retire", party.links.items)
+
+    c.titre("10. la page elle-même")
     v = await vu(tab)
     c.verifier(not tab.erreurs and not v["banner"], "aucune erreur JavaScript du début à la fin", (tab.erreurs[:3], v["banner"]))
 

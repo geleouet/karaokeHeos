@@ -25,6 +25,13 @@ sienne au relais (`karaoke.egaetan.me/tv/pc`), qui ne la donne qu'aux appareils 
 l'installation sert de secours quand le relais ne répond pas. L'image et le son vont toujours du PC à la TV directement :
 les deux doivent être sur le même réseau, et la règle de pare-feu porte sur l'adresse de la TV.
 
+## TV éloignée du PC, ou pare-feu fermé
+
+Quand la TV ne joint pas le PC directement, elle affiche un code à six chiffres. Sur la page des téléphones, tout en
+bas, « Relier une TV » : taper ce code. La TV passe alors par le relais, sans pare-feu à ouvrir, et reste reliée. La
+même page montre les TV reliées et permet d'en retirer. Le PC doit être allumé avec le karaoké lancé, et chaque chanson
+monte vers Internet (environ 25 Mo). La liaison directe est toujours essayée d'abord.
+
 ## Télécommande
 
 Comme sur l'ancienne TV : haut / bas = paroles plus tôt / plus tard, droite = chanson suivante, OK = pause,
